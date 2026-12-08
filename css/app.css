@@ -360,6 +360,10 @@ input[type=email]:focus, input[type=password]:focus { border-color: var(--accent
 .is-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .is-actions .btn { flex: 1 1 auto; }
 .chip.attention { border-color: var(--accent); color: var(--accent); }
+/* Stores: "Open issues" is an on/off filter, styled apart from the account chips. */
+.chip-sep { flex: 0 0 1px; align-self: stretch; margin: 6px 2px; background: var(--border); }
+.chip.chip-issues { display: inline-flex; align-items: center; gap: 5px; border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); color: var(--bad); }
+.chip.chip-issues.active { background: var(--bad); border-color: var(--bad); color: #fff; }
 .chip.attention.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 
 /* ── Tasks / follow-ups ──────────────────── */
