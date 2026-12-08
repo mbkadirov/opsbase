@@ -9,6 +9,7 @@ const state = {
   byId: new Map(),
   screen: 'stores',
   storeAccount: 'all',
+  storeOpenOnly: false, // Stores tab: only stores with open issues
   storeSearch: '',
   showInactive: false,
   issueStatus: 'active',
@@ -617,9 +618,19 @@ function renderAccountControls() {
   const accounts = [...new Set(stores.map((s) => s.account))].sort((a, b) => acctRank(a) - acctRank(b));
   if (state.storeAccount !== 'all' && !accounts.includes(state.storeAccount)) state.storeAccount = 'all';
   const chip = (val, label, n) => `<button class="chip ${state.storeAccount === val ? 'active' : ''}" data-val="${esc(val)}">${esc(label)}<span class="n">${n}</span></button>`;
-  $('storeChips').innerHTML = chip('all', 'All', stores.length) + accounts.map((a) => chip(a, a, stores.filter((s) => s.account === a).length)).join('');
+  $('storeChips').innerHTML = chip('all', 'All', stores.length) + accounts.map((a) => chip(a, a, stores.filter((s) => s.account === a).length)).join('')
+    + `<button class="chip ${state.storeOpenOnly ? 'active' : ''}" data-open="1" id="storeOpenChip">Open issues<span class="n"></span></button>`;
   if (!$('storeChips').dataset.bound) {
-    chipGroup('storeChips', (v) => { state.storeAccount = v; renderStores(); });
+    // Account chips pick one account; "Open issues" is an on/off filter on top of it.
+    $('storeChips').addEventListener('click', (e) => {
+      const c = e.target.closest('.chip');
+      if (!c) return;
+      if (c.dataset.open) state.storeOpenOnly = !state.storeOpenOnly;
+      else state.storeAccount = c.dataset.val;
+      $('storeChips').querySelectorAll('.chip').forEach((x) => x.classList.toggle('active',
+        x.dataset.open ? state.storeOpenOnly : x.dataset.val === state.storeAccount));
+      renderStores();
+    });
     $('storeChips').dataset.bound = '1';
   }
   const sel = $('issueAcctFilter');
@@ -641,15 +652,21 @@ function renderStores() {
   const list = $('storeList');
   if (!state.loaded) { list.innerHTML = loadingHTML('Loading stores…'); return; }
   const q = state.storeSearch;
+  const oc = $('storeOpenChip');
+  if (oc) oc.querySelector('.n').textContent = shownStores()
+    .filter((s) => (state.storeAccount === 'all' || s.account === state.storeAccount) && openCountFor(s.id)).length;
   const stores = shownStores().filter((s) => {
     if (state.storeAccount !== 'all' && s.account !== state.storeAccount) return false;
+    if (state.storeOpenOnly && !openCountFor(s.id)) return false;
     if (q && ![s.name, s.id, s.address, s.state].some((v) => String(v || '').toLowerCase().includes(q))) return false;
     return true;
   });
   if (!stores.length) {
     list.innerHTML = !state.stores.length && state.me?.role === 'crew_lead'
       ? emptyHTML('No stores assigned yet', 'Ask an admin to assign your stores.')
-      : emptyHTML('No stores match', 'Try another search or account.');
+      : state.storeOpenOnly && !q
+        ? emptyHTML('No open issues', 'Every store here is clear.')
+        : emptyHTML('No stores match', 'Try another search or account.');
     return;
   }
 
