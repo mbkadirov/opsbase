@@ -596,7 +596,7 @@ function renderAccountControls() {
   if (state.storeAccount !== 'all' && !accounts.includes(state.storeAccount)) state.storeAccount = 'all';
   const chip = (val, label, n) => `<button class="chip ${state.storeAccount === val ? 'active' : ''}" data-val="${esc(val)}">${esc(label)}<span class="n">${n}</span></button>`;
   $('storeChips').innerHTML = chip('all', 'All', stores.length) + accounts.map((a) => chip(a, a, stores.filter((s) => s.account === a).length)).join('')
-    + `<button class="chip ${state.storeOpenOnly ? 'active' : ''}" data-open="1" id="storeOpenChip">Open issues<span class="n"></span></button>`;
+    + `<span class="chip-sep" aria-hidden="true"></span><button class="chip chip-issues ${state.storeOpenOnly ? 'active' : ''}" data-open="1" id="storeOpenChip"><i class="ti ti-alert-circle" aria-hidden="true"></i>Open issues<span class="n"></span></button>`;
   if (!$('storeChips').dataset.bound) {
     // Account chips pick one account; "Open issues" is an on/off filter on top of it.
     $('storeChips').addEventListener('click', (e) => {
