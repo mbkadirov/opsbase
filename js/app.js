@@ -1811,7 +1811,7 @@ function orderCardHTML(o, { showStore = true } = {}) {
     ${o.note ? `<div class="issue-fix"><b>Note for the receiver</b><br>${esc(o.note)}</div>` : ''}
     <div class="task-meta"><span>${esc(o.requested_by_name || 'Someone')} · ${esc(fmtDateTime(o.created_at))}</span></div>
     ${open && goesTo ? `<div class="task-meta"><span>${(o.status === 'approved' ? o.is_test : test) ? 'Test only, goes to' : 'Goes to'} ${esc(goesTo)}</span></div>` : ''}
-    ${o.status === 'approved' && isAdmin() ? '<div class="order-warn">Did the email go out from Outlook? Tap "I sent it" so your team knows.</div>' : ''}
+    ${o.status === 'approved' && isAdmin() ? `<div class="order-warn"><b>Paste the email in Outlook</b><br>It is already copied. ${pasteHint()} Send it, then come back and tap "I sent it".</div>` : ''}
     ${o.status === 'sent' ? `<div class="task-meta"><span>Emailed to ${esc((o.sent_to || []).join(', '))} · ${esc(fmtDateTime(o.sent_at))}</span></div>` : ''}
     ${o.status === 'rejected' && o.review_note ? `<div class="task-sentback">${esc(o.review_note)}</div>` : ''}
     ${dupes.length ? `<div class="order-warn"><b>Ordered recently</b><br>${dupes.slice(0, 2).map((d) => esc(orderSummary(d))).join('<br>')}</div>` : ''}
@@ -1845,46 +1845,58 @@ function orderEmail(o) {
   const s = state.byId.get(o.store_id), rec = receiverFor(o.store_id);
   const place = [s?.name || o.store_id, city(s)].filter(Boolean).join(', ');
   const lines = o.items.map((i) => `${i.qty} x ${i.name}${[i.eam && `EAM ${i.eam}`, i.part && `Part/CAO ${i.part}`, i.supplier, i.uom, i.op_supp === 'Yes' && 'Order thru Op. Supp.'].filter(Boolean).map((t) => `, ${t}`).join('')}`);
+  const before = [...(o.is_test ? ['This is a test of the CSMD ordering app. Please do not order anything.'] : []),
+    `Hello${rec?.name ? ' ' + rec.name : ''},`,
+    `Could you please order the floor care supplies below for our overnight crew at ${place}?`];
+  const after = [...(o.note ? [`Note: ${o.note}`] : []),
+    'If any of this is already on order, or a quantity looks wrong for your store, please reply before placing it and we will fix the list.'];
+  const sign = ['Thank you,', ...(state.me?.full_name ? [state.me.full_name] : []), 'CSG Inc. Floor Care', `Order ${o.id}`];
+  // Styles sit on every cell because mail apps drop style sheets.
+  const cell = (tag, t, bold = false) => `<${tag} style="border:1px solid #999;padding:6px 8px;text-align:left;vertical-align:top;${tag === 'th' ? 'background:#e6e6e6;' : ''}">${bold ? `<b>${t}</b>` : t}</${tag}>`;
+  const p = (t) => `<p style="margin:0 0 12px">${esc(t)}</p>`;
+  const table = `<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;border:1px solid #999;font-family:Arial,sans-serif;font-size:14px"><tbody><tr>${['Qty', 'Item', 'EAM #', 'Part / CAO #', 'Supplier', 'Unit'].map((h) => cell('th', h)).join('')}</tr>${o.items.map((i) =>
+    `<tr>${cell('td', i.qty, true)}${cell('td', esc(i.name))}${cell('td', esc(i.eam || '-'))}${cell('td', esc(i.part || '-'))}${cell('td', esc(i.supplier || '-') + (i.op_supp === 'Yes' ? '<br>Order thru Op. Supp.' : ''))}${cell('td', esc(i.uom || '-'))}</tr>`).join('')}</tbody></table>`;
   return {
     to: (o.sent_to || []).join(','),
     subject: `${o.is_test ? '[TEST] ' : ''}Floor care supply order: ${place}`,
-    body: [...(o.is_test ? ['This is a test of the CSMD ordering app. Please do not order anything.', ''] : []),
-      `Hello${rec?.name ? ' ' + rec.name : ''},`, '',
-      `Could you please order the floor care supplies below for our overnight crew at ${place}?`, '', ...lines,
-      ...(o.note ? ['', `Note: ${o.note}`] : []), '',
-      'If any of this is already on order, or a quantity looks wrong for your store, please reply before placing it and we will fix the list.', '',
-      'Thank you,', ...(state.me?.full_name ? [state.me.full_name] : []), 'CSG Inc. Floor Care', `Order ${o.id}`].join('\r\n')
+    html: `<div style="font-family:Arial,sans-serif;font-size:15px">${before.map(p).join('')}${table}<br>${after.map(p).join('')}<p style="margin:0">${sign.map(esc).join('<br>')}</p></div>`,
+    body: [...before.flatMap((t) => [t, '']), ...lines, '', ...after.flatMap((t) => [t, '']), ...sign].join('\r\n')
   };
 }
+// Copies the email with its table. Takes a promise because iPhones only allow copying that starts with the tap itself.
+async function copyEmail(email) {
+  const blob = (kind, type) => Promise.resolve(email).then((m) => new Blob([m[kind]], { type }));
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'text/html': blob('html', 'text/html'), 'text/plain': blob('body', 'text/plain') })]);
+    return true;
+  } catch { return false; }
+}
 const onPhone = () => /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+// Opens the email addressed and titled; the message itself is pasted in, because mail links can't carry a table.
 // Phones: the Outlook app. Computers: whatever opens email links (Outlook, if it is the default).
-function openOrderEmail(o, anyApp = false) {
-  const m = orderEmail(o), enc = encodeURIComponent;
-  const link = (body) => (onPhone() && !anyApp ? `ms-outlook://compose?to=${enc(m.to)}&subject=${enc(m.subject)}&body=${enc(body)}`
-    : `mailto:${m.to.split(',').map(enc).join(',').replace(/%40/g, '@')}?subject=${enc(m.subject)}&body=${enc(body)}`);
-  let url = link(m.body);
-  if (!onPhone() && url.length > 1900) { // Windows cuts off long email links
-    copyText(m.body);
-    url = link('');
-    showToast('Long order: the text is copied. Click in the email and press Ctrl+V.', { duration: 12000 });
-  }
-  location.href = url;
+function openOrderEmail(m, anyApp, copied) {
+  const enc = encodeURIComponent;
+  const body = copied ? '' : `&body=${enc(m.body)}`; // couldn't copy: send the plain list instead
+  location.href = onPhone() && !anyApp ? `ms-outlook://compose?to=${enc(m.to)}&subject=${enc(m.subject)}${body}`
+    : `mailto:${m.to.split(',').map(enc).join(',').replace(/%40/g, '@')}?subject=${enc(m.subject)}${body}`;
 }
-async function copyText(t) {
-  try { await navigator.clipboard.writeText(t); return true; } catch { return false; }
-}
+const pasteHint = () => (onPhone() ? 'Press and hold in the message, then tap Paste.' : 'Click in the message and press Ctrl+V.');
 async function copyOrder(id) {
   const o = state.supplyOrders.find((x) => x.id === id);
   if (!o) return;
-  const m = orderEmail(o);
-  const ok = await copyText(`To: ${m.to}\r\nSubject: ${m.subject}\r\n\r\n${m.body}`);
-  showToast(ok ? 'Email copied' : "Couldn't copy on this phone.", { error: !ok });
+  const ok = await copyEmail(orderEmail(o));
+  showToast(ok ? `Email copied. ${pasteHint()}` : "Couldn't copy on this device.", { error: !ok, duration: 6000 });
 }
 async function approveOrder(id, btn, anyApp = false) {
   if (btn.disabled) return;
   btn.disabled = true;
+  const email = db.approveSupplyOrder(id).then(orderEmail); // saved before leaving for Outlook
+  const copying = copyEmail(email);
   try {
-    openOrderEmail(await db.approveSupplyOrder(id), anyApp); // saved before leaving for Outlook
+    const m = await email;
+    const copied = await copying;
+    if (copied) showToast(`Email copied. ${pasteHint()}`, { duration: 12000 });
+    openOrderEmail(m, anyApp, copied);
     await refreshOrders();
   } catch (e) { btn.disabled = false; showToast(friendlyDbError(e), { error: true }); }
 }
