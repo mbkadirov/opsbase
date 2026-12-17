@@ -12,7 +12,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
 import { PDFDocument, StandardFonts, rgb } from 'npm:pdf-lib@1.17.1';
 
-type Item = { name: string; part?: string; supplier?: string; uom?: string; qty: number };
+type Item = { name: string; eam?: string; op_supp?: string; part?: string; supplier?: string; uom?: string; qty: number };
 type Order = { id: number; store_id: string; items: Item[]; note: string; created_at: string };
 type Store = { name: string; address: string | null };
 
@@ -56,9 +56,10 @@ async function orderPdf(o: Order, s: Store): Promise<string> {
     return out.length ? out : [''];
   };
 
-  const L = 44, W = 524, dark = rgb(.13, .13, .13), grey = rgb(.6, .6, .6);
-  const cols = [{ t: 'UOM', w: 52 }, { t: 'Supplier', w: 62 }, { t: 'Supplier Part / CAO #', w: 132 }, { t: 'Description', w: 230 }, { t: 'Qty', w: 48 }];
-  let page = doc.addPage([612, 792]); let y = 792 - 64;
+  const L = 44, W = 704, dark = rgb(.13, .13, .13), grey = rgb(.6, .6, .6);
+  const cols = [{ t: 'EAM #', w: 56 }, { t: 'Thru Op. Supp.', w: 92 }, { t: 'UOM', w: 66 }, { t: 'Supplier', w: 112 }, { t: 'Supplier Part / CAO #', w: 138 }, { t: 'Description', w: 196 }, { t: 'Qty', w: 44 }];
+  const qw = cols[cols.length - 1].w;
+  let page = doc.addPage([792, 612]); let y = 612 - 60;
   const header = () => {
     page.drawRectangle({ x: L, y: y - 22, width: W, height: 22, color: dark });
     let x = L; for (const c of cols) { page.drawText(c.t, { x: x + 6, y: y - 15, size: 10, font: bold, color: rgb(1, 1, 1) }); x += c.w; }
@@ -69,25 +70,25 @@ async function orderPdf(o: Order, s: Store): Promise<string> {
   page.drawText(`Date: ${longDay(o.created_at)}   |   Order ${o.id}   |   Requested by: CSG Inc. Floor Care`, { x: L, y, size: 11, font: reg }); y -= 20;
   header();
   for (const i of o.items) {
-    const cells = [i.uom || '-', i.supplier || '-', i.part || '-', i.name].map((t, n) => wrap(t, cols[n].w - 12, 11));
+    const cells = [i.eam || '-', i.op_supp || '-', i.uom || '-', i.supplier || '-', i.part || '-', i.name].map((t, n) => wrap(t, cols[n].w - 12, 11));
     const h = Math.max(...cells.map((c) => c.length)) * 14 + 10;
-    if (y - h < 60) { page = doc.addPage([612, 792]); y = 792 - 54; header(); }
+    if (y - h < 60) { page = doc.addPage([792, 612]); y = 612 - 54; header(); }
     let x = L;
     cells.forEach((lines, n) => {
       page.drawRectangle({ x, y: y - h, width: cols[n].w, height: h, borderColor: grey, borderWidth: .5 });
       lines.forEach((t, k) => page.drawText(t, { x: x + 6, y: y - 16 - k * 14, size: 11, font: reg }));
       x += cols[n].w;
     });
-    page.drawRectangle({ x, y: y - h, width: cols[4].w, height: h, borderColor: grey, borderWidth: .5 });
+    page.drawRectangle({ x, y: y - h, width: qw, height: h, borderColor: grey, borderWidth: .5 });
     const q = String(i.qty);
-    page.drawText(q, { x: x + (cols[4].w - bold.widthOfTextAtSize(q, 12)) / 2, y: y - 16, size: 12, font: bold });
+    page.drawText(q, { x: x + (qw - bold.widthOfTextAtSize(q, 12)) / 2, y: y - 16, size: 12, font: bold });
     y -= h;
   }
   const noteLines = o.note ? wrap(`Note: ${o.note}`, W, 11) : [];
-  if (y - 30 - noteLines.length * 15 < 40) { page = doc.addPage([612, 792]); y = 792 - 54; }
+  if (y - 30 - noteLines.length * 15 < 40) { page = doc.addPage([792, 612]); y = 612 - 54; }
   const sum = String(total(o.items));
-  page.drawText('Total items', { x: L + 252, y: y - 18, size: 11, font: bold });
-  page.drawText(sum, { x: L + W - cols[4].w + (cols[4].w - bold.widthOfTextAtSize(sum, 12)) / 2, y: y - 18, size: 12, font: bold });
+  page.drawText('Total items', { x: L + 470, y: y - 18, size: 11, font: bold });
+  page.drawText(sum, { x: L + W - qw + (qw - bold.widthOfTextAtSize(sum, 12)) / 2, y: y - 18, size: 12, font: bold });
   y -= 44;
   for (const t of noteLines) { page.drawText(t, { x: L, y, size: 11, font: reg }); y -= 15; }
   return doc.saveAsBase64();
@@ -99,13 +100,13 @@ function orderEmail(o: Order, s: Store, receiver: string) {
   const ask = `Could you please order the floor care supplies below for our overnight crew at ${place}? The same list is attached as a PDF.`;
   const check = 'If any of this is already on order, or a quantity looks wrong for your store, please reply before placing it and we will fix the list.';
   const td = 'style="padding:8px 10px;border:1px solid #bbb;text-align:left;vertical-align:top"';
-  const rows = o.items.map((i) => `<tr><td ${td}><b>${i.qty}</b></td><td ${td}>${esc(i.name)}</td><td ${td}>${esc(i.part || '-')}</td><td ${td}>${esc([i.supplier, i.uom].filter(Boolean).join(', ') || '-')}</td></tr>`).join('');
+  const rows = o.items.map((i) => `<tr><td ${td}><b>${i.qty}</b></td><td ${td}>${esc(i.name)}</td><td ${td}>${esc(i.eam || '-')}</td><td ${td}>${esc(i.part || '-')}</td><td ${td}>${esc(i.supplier || '-')}${i.op_supp === 'Yes' ? '<br>Order thru Op. Supp.' : ''}</td><td ${td}>${esc(i.uom || '-')}</td></tr>`).join('');
   return {
     subject: `Floor care supply order: ${place}`.replace(/[\r\n]+/g, ' '),
     html: `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a"><p>${esc(hello)}</p><p>${esc(ask)}</p>
-<table style="border-collapse:collapse;font-size:15px"><tr><th ${td}>Qty</th><th ${td}>Item</th><th ${td}>Part #</th><th ${td}>Supplier, unit</th></tr>${rows}</table>
+<table style="border-collapse:collapse;font-size:15px"><tr><th ${td}>Qty</th><th ${td}>Item</th><th ${td}>EAM #</th><th ${td}>Part / CAO #</th><th ${td}>Supplier</th><th ${td}>Unit</th></tr>${rows}</table>
 ${o.note ? `<p><b>Note:</b> ${esc(o.note)}</p>` : ''}<p>${esc(check)}</p><p>Thank you,<br>CSG Inc. Floor Care<br>Order ${o.id}</p></div>`,
-    text: [hello, '', ask, '', ...o.items.map((i) => `${i.qty} x ${i.name}${i.part ? ` (${i.part})` : ''}${i.uom ? `, ${i.uom}` : ''}`),
+    text: [hello, '', ask, '', ...o.items.map((i) => `${i.qty} x ${i.name}${[i.eam && `EAM ${i.eam}`, i.part && `Part/CAO ${i.part}`, i.supplier, i.uom, i.op_supp === 'Yes' && 'Order thru Op. Supp.'].filter(Boolean).map((t) => `, ${t}`).join('')}`),
       ...(o.note ? ['', `Note: ${o.note}`] : []), '', check, '', 'Thank you,', 'CSG Inc. Floor Care', `Order ${o.id}`].join('\n')
   };
 }

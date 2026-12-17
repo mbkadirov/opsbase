@@ -513,6 +513,8 @@ function bindEvents() {
   $('receiverBtn').addEventListener('click', () => openReceiver(state.selectedId));
   $('tasksOrderBtn').addEventListener('click', () => openOrderSheet(''));
   $('orderStore').addEventListener('change', onOrderStore);
+  $('orderSearch').addEventListener('input', renderOrderLines);
+  $('orderCats').addEventListener('click', (e) => { const c = e.target.closest('.chip'); if (c) { orderDraft.cat = c.dataset.val; $('orderSearch').value = ''; renderOrderLines(); } });
   $('orderLines').addEventListener('click', onOrderStep);
   $('orderLines').addEventListener('input', onOrderInput);
   $('orderAddOther').addEventListener('click', () => { orderDraft.other.push({ name: '', qty: 1 }); renderOrderLines(); $('orderLines').querySelector('[data-other]:last-of-type input')?.focus(); });
@@ -1768,6 +1770,7 @@ const orderTag = (o) => ({ pending: ['Waiting for approval', 'warn'], sending: [
 // Other orders for the same store in the 14 days before this one.
 const recentOrders = (storeId, before = new Date().toISOString(), skipId = null) => state.supplyOrders.filter((o) => o.store_id === storeId && o.id !== skipId
   && o.status !== 'rejected' && !o.is_test && o.created_at <= before && new Date(before) - new Date(o.created_at) < 14 * 864e5);
+const itemCodes = (i) => [i.eam && `EAM ${i.eam}`, i.part].filter(Boolean).join(' · ');
 const orderSummary = (o) => `${fmtDateTime(o.created_at)}, ${o.items.map((i) => `${i.qty} ${i.name}`).join(', ')}`;
 
 async function loadSupplies() {
@@ -1793,7 +1796,7 @@ function orderCardHTML(o, { showStore = true } = {}) {
     </div>`;
   return `<article class="task-card order-card ${open && isAdmin() ? 'review' : ''}" id="order-${o.id}">
     <div class="task-title"><b>${showStore ? `${esc(s?.name || o.store_id)} ${esc(city(s))}` : 'Supply order'}</b> <span class="tag rv-${cls}">${esc(label)}</span></div>
-    <ul class="order-items">${o.items.map((i) => `<li><b>${i.qty}</b><span>${esc(i.name)}</span></li>`).join('')}</ul>
+    <ul class="order-items">${o.items.map((i) => `<li><b>${i.qty}</b><span>${esc(i.name)}${itemCodes(i) ? `<small>${esc(itemCodes(i))}</small>` : ''}</span></li>`).join('')}</ul>
     ${o.note ? `<div class="issue-fix"><b>Note for the receiver</b><br>${esc(o.note)}</div>` : ''}
     <div class="task-meta"><span>${esc(o.requested_by_name || 'Someone')} · ${esc(fmtDateTime(o.created_at))}</span></div>
     ${open && rec ? `<div class="task-meta"><span>Goes to ${esc([rec.name, rec.emails.join(', ')].filter(Boolean).join(' · '))}</span></div>` : ''}
@@ -1837,11 +1840,12 @@ async function sendOrder(id, btn) {
   else showToast(r?.error || "Couldn't send the order.", { error: true, duration: 7000 });
 }
 
-let orderDraft = { id: null, qty: {}, other: [] };
+let orderDraft = { id: null, qty: {}, other: [], cat: 'all' };
 
 function openOrderSheet(storeId, editId = null) {
   const o = editId ? state.supplyOrders.find((x) => x.id === editId) : null;
-  orderDraft = { id: o?.id ?? null, qty: {}, other: [] };
+  orderDraft = { id: o?.id ?? null, qty: {}, other: [], cat: o ? 'picked' : 'all' };
+  $('orderSearch').value = '';
   (o?.items || []).forEach((i) => {
     if (i.id && state.supplyItems.some((x) => x.id === i.id)) orderDraft.qty[i.id] = i.qty;
     else orderDraft.other.push({ name: i.name, qty: i.qty });
@@ -1859,7 +1863,7 @@ function openOrderSheet(storeId, editId = null) {
   openSheet('orderSheet');
 }
 
-function onOrderStore() { orderDraft.qty = {}; $('orderError').hidden = true; renderOrderLines(); }
+function onOrderStore() { orderDraft.qty = {}; orderDraft.cat = 'all'; $('orderSearch').value = ''; $('orderError').hidden = true; renderOrderLines(); }
 
 const stepperHTML = (key, qty, name) => `<div class="stepper" data-key="${key}">
   <button type="button" data-step="-1" aria-label="Less ${esc(name)}">−</button>
@@ -1868,22 +1872,40 @@ const stepperHTML = (key, qty, name) => `<div class="stepper" data-key="${key}">
 
 function renderOrderLines() {
   const sid = $('orderStore').value;
-  const items = state.supplyItems.filter((i) => i.account === state.byId.get(sid)?.account);
-  $('orderLines').innerHTML = items.map((i) => `<div class="order-line ${orderDraft.qty[i.id] ? 'on' : ''}"><div>${esc(i.name)}<small>${esc([i.part, i.uom].filter(Boolean).join(' · '))}</small></div>${stepperHTML(i.id, orderDraft.qty[i.id], i.name)}</div>`).join('')
+  const all = state.supplyItems.filter((i) => i.account === state.byId.get(sid)?.account);
+  const find = $('orderSearch').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  // Searching looks through every item, whichever group is picked.
+  const items = all.filter((i) => (find.length
+    ? find.every((w) => `${i.name} ${i.eam} ${i.part} ${i.supplier}`.toLowerCase().includes(w))
+    : orderDraft.cat === 'all' || (orderDraft.cat === 'picked' ? orderDraft.qty[i.id] > 0 : i.category === orderDraft.cat)));
+  $('orderFind').hidden = all.length < 8;
+  renderOrderCats(all, find.length > 0);
+  let group = '';
+  $('orderLines').innerHTML = items.map((i) => `${i.category !== group ? `<div class="assign-group">${esc(group = i.category)}</div>` : ''}<div class="order-line ${orderDraft.qty[i.id] ? 'on' : ''}"><div>${esc(i.name)}<small>${esc([itemCodes(i), i.uom].filter(Boolean).join(' · '))}</small></div>${stepperHTML(i.id, orderDraft.qty[i.id], i.name)}</div>`).join('')
+    + (all.length && !items.length ? `<p class="order-none">${find.length ? 'No item matches that.' : 'Nothing picked yet.'}</p>` : '')
     + orderDraft.other.map((x, n) => `<div class="order-line on" data-other="${n}"><div><input type="text" data-name maxlength="120" value="${esc(x.name)}" placeholder="Item and size" aria-label="Other item"></div>${stepperHTML('o' + n, x.qty, 'other item')}</div>`).join('');
-  $('orderLines').hidden = !sid || !(items.length + orderDraft.other.length);
+  $('orderLines').hidden = !sid || !(all.length + orderDraft.other.length);
   $('orderAddOther').hidden = !sid;
   const recent = sid ? recentOrders(sid, undefined, orderDraft.id) : [];
   $('orderWarn').hidden = !recent.length;
   $('orderWarn').innerHTML = recent.length ? `<b>This store already has an order from the last 14 days</b><br>${recent.slice(0, 3).map((o) => esc(orderSummary(o))).join('<br>')}` : '';
 }
 
+const pickedCount = () => Object.values(orderDraft.qty).filter((q) => q > 0).length;
+function renderOrderCats(all, searching) {
+  const chip = (v, t, n = '') => `<button type="button" class="chip ${!searching && orderDraft.cat === v ? 'active' : ''}" data-val="${esc(v)}">${esc(t)}<span class="n">${n}</span></button>`;
+  $('orderCats').innerHTML = chip('all', 'All') + chip('picked', 'Picked', pickedCount() || '') + [...new Set(all.map((i) => i.category))].map((c) => chip(c, c)).join('');
+}
+
 function setOrderQty(step, n) {
   const key = step.dataset.key;
   const q = Math.max(0, Math.min(999, n || 0));
+  // Counts only: redrawing the list here would move it under the person's finger.
   if (key[0] === 'o') orderDraft.other[Number(key.slice(1))].qty = q; else orderDraft.qty[key] = q;
   step.closest('.order-line').classList.toggle('on', q > 0);
   $('orderError').hidden = true;
+  const n2 = $('orderCats').querySelector('[data-val=picked] .n');
+  if (n2) n2.textContent = pickedCount() || '';
   return q;
 }
 function onOrderStep(e) {

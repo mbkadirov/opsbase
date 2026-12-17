@@ -526,3 +526,10 @@ input[type=email]:focus, input[type=password]:focus { border-color: var(--accent
 /* Narrow phones: drop the icons so both store buttons stay on one line. */
 #scDetail .section-head { flex-wrap: wrap; }
 @media (max-width: 380px) { #scDetail .section-head .btn i { display: none; } }
+.order-cats { padding: 10px 0 0; }
+.order-line > div:first-child small, .order-items small { overflow-wrap: anywhere; }
+.order-items small { display: block; font-size: 13px; color: var(--muted); }
+.order-none { padding: 14px 12px; font-size: 14px; color: var(--muted); }
+.order-lines .assign-group { padding: 8px 10px 6px; }
+#orderSheet .sheet { grid-template-columns: minmax(0, 1fr); }
+#orderFind { min-width: 0; }
