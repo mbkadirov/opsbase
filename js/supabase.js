@@ -81,13 +81,10 @@ export const db = {
     return check(await supabase.rpc('submit_supply_order', { p_store: store, p_items: items, p_note: note, p_order: orderId }));
   },
   async rejectSupplyOrder(id, note) { return check(await supabase.rpc('reject_supply_order', { p_order: id, p_note: note })); },
-  // Approves the order and emails the store's receiver. Returns { ok, test, to } or { ok: false, error }.
-  async sendSupplyOrder(id) {
-    const { data, error } = await supabase.functions.invoke('supply-order', { body: { order_id: id } });
-    if (!error) return data;
-    const body = await error.context?.json?.().catch(() => null);
-    return { ok: false, error: body?.error || "Couldn't reach the order email service. Try again." };
-  },
+  async approveSupplyOrder(id) { return check(await supabase.rpc('approve_supply_order', { p_order: id })); },
+  async confirmSupplyOrderSent(id) { return check(await supabase.rpc('confirm_supply_order_sent', { p_order: id })); },
+  async getOrderTestTo() { return check(await supabase.from('supply_settings').select('value').eq('key', 'order_test_to').maybeSingle())?.value || ''; },
+  async setOrderTestTo(value) { return check(await supabase.from('supply_settings').upsert({ key: 'order_test_to', value }).select()); },
 
   async myProfile(uid) { return check(await supabase.from('profiles').select('*').eq('id', uid).maybeSingle()); },
   async setMyName(name) { return check(await supabase.rpc('set_my_name', { new_name: name })); },

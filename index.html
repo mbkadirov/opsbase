@@ -610,6 +610,11 @@
       <label for="accountPassword">New password</label>
       <input type="password" id="accountPassword" autocomplete="new-password" minlength="8" placeholder="Leave blank to keep current">
     </div>
+    <div class="field" id="orderTestField" hidden>
+      <label for="orderTestTo">Send supply orders to this address for testing</label>
+      <input type="text" id="orderTestTo" inputmode="email" autocapitalize="off" autocomplete="off">
+      <p class="field-hint">Clear it and save to start emailing the stores.</p>
+    </div>
     <p class="field-error" id="accountError" hidden></p>
     <div class="notify-box">
       <h3 class="section-title">Notifications</h3>

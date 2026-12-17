@@ -31,6 +31,7 @@ const state = {
   supplyItems: [],
   supplyOrders: [],
   receivers: [],
+  orderTestTo: '', // while set, order emails are addressed here, not to stores
   suppliesReady: false, // false until migration 017 has run
   taskFilter: 'all', // Everyone; crew leads fall back to Mine,
   taskStore: 'all',
@@ -237,6 +238,8 @@ function openAccount() {
   $('accountPassword').value = '';
   $('accountError').hidden = true;
   $('manageUsersBtn').hidden = !canSeeUsers();
+  $('orderTestField').hidden = !isAdmin() || !state.suppliesReady;
+  $('orderTestTo').value = state.orderTestTo;
   renderNotifySettings();
   openSheet('accountSheet');
 }
@@ -296,7 +299,10 @@ async function saveAccount() {
   const pw = $('accountPassword').value;
   const err = $('accountError');
   if (pw && pw.length < 8) { err.textContent = 'Use a password with at least 8 characters.'; err.hidden = false; return; }
+  const testTo = $('orderTestTo').value.trim().toLowerCase();
+  if (testTo && !/^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/.test(testTo)) { err.textContent = 'Check the test email address.'; err.hidden = false; return; }
   try {
+    if (!$('orderTestField').hidden && testTo !== state.orderTestTo) { await db.setOrderTestTo(testTo); state.orderTestTo = testTo; rerender(); }
     if (name !== (state.me.full_name || '')) { await db.setMyName(name); state.me.full_name = name; renderAvatar(); }
     if (pw) await auth.setPassword(pw);
     closeSheet('accountSheet');
@@ -549,7 +555,10 @@ function bindEvents() {
     else if (act === 'logsendback') openNote('tasksendback', Number(id));
     else if (act === 'logissue') openNote('taskissue', Number(id), logIssueText(Number(id)));
     else if (act === 'logfollow') followUpFromLog(Number(id));
-    else if (act === 'ordersend') sendOrder(Number(id), t);
+    else if (act === 'orderopen') approveOrder(Number(id), t);
+    else if (act === 'ordermail') approveOrder(Number(id), t, true);
+    else if (act === 'ordersent') confirmOrderSent(Number(id), t);
+    else if (act === 'ordercopy') copyOrder(Number(id));
     else if (act === 'orderedit') openOrderSheet(null, Number(id));
     else if (act === 'orderreject') openNote('orderreject', Number(id));
     else if (act === 'orderreceiver') openReceiver(id);
@@ -874,7 +883,7 @@ const NOTE_MODES = {
   orderreject: {
     title: 'Turn down order', label: 'Why?', submit: 'Turn down',
     placeholder: 'This store got mop heads last week. Order again in January.',
-    sub: () => 'Nothing is emailed to the store. The person who asked sees your note.'
+    sub: () => 'CSMD emails nothing to the store. The person who asked sees your note.'
   },
   invalid: {
     title: 'Mark not valid', label: 'Why is it not valid?', submit: 'Mark not valid',
@@ -990,7 +999,7 @@ function friendlyDbError(e) {
   const m = String(e?.message || '');
   if (/function .* does not exist|could not find the function/i.test(m)) return 'CSMD needs a database update before this works. Ask your admin.';
   if (/relation .*tasks.* does not exist|could not find the table/i.test(m)) return 'Tasks need a database update first. Ask your admin.';
-  if (/Only an admin|Only the person|Describe|Say why|already|not waiting|not closed|Write a comment|Use Resolve|Task not found|Pick an active|Add at least|Every item|no longer on|Write the name/i.test(m)) return m.replace(/^.*?:\s*/, '') + (m.endsWith('.') ? '' : '.');
+  if (/Only an admin|Only the person|Describe|Say why|already|not waiting|not closed|Write a comment|Use Resolve|Task not found|Pick an active|Add at least|Every item|no longer on|Write the name|Add the receiver|This order is/i.test(m)) return m.replace(/^.*?:\s*/, '') + (m.endsWith('.') ? '' : '.');
   return "Couldn't save. Check your connection and try again.";
 }
 
@@ -1759,13 +1768,12 @@ function renderDetail() {
 }
 
 // ── SUPPLY ORDERS ─────────────────────────────────────────────────────
-// A supervisor asks, an admin approves, then the store's receiver gets the email and PDF.
+// A supervisor asks, an admin approves, then Outlook opens with the email to the store's receiver filled in.
 const canOrder = () => canSeeUsers() && state.suppliesReady;
-const orderStuck = (o) => o.status === 'sending' && Date.now() - new Date(o.reviewed_at) > 5 * 60e3;
-const orderQueue = () => state.supplyOrders.filter((o) => ['pending', 'failed'].includes(o.status) || orderStuck(o))
+const orderQueue = () => state.supplyOrders.filter((o) => ['pending', 'approved'].includes(o.status))
   .sort((a, b) => a.created_at.localeCompare(b.created_at));
 const receiverFor = (storeId) => state.receivers.find((r) => r.store_id === storeId);
-const orderTag = (o) => ({ pending: ['Waiting for approval', 'warn'], sending: ['Sending…', 'warn'], failed: ['Email not sent', 'bad'], rejected: ['Turned down', 'bad'],
+const orderTag = (o) => ({ pending: ['Waiting for approval', 'warn'], approved: ['Approved, email not confirmed', 'warn'], rejected: ['Turned down', 'bad'],
   sent: o.is_test ? ['Test only, store not emailed', 'warn'] : ['Sent to store', 'ok'] }[o.status]);
 // Other orders for the same store in the 14 days before this one.
 const recentOrders = (storeId, before = new Date().toISOString(), skipId = null) => state.supplyOrders.filter((o) => o.store_id === storeId && o.id !== skipId
@@ -1777,6 +1785,7 @@ async function loadSupplies() {
   if (!canSeeUsers()) return;
   try {
     [state.supplyItems, state.supplyOrders, state.receivers] = await Promise.all([db.getSupplyItems(), db.getSupplyOrders(), db.getReceivers()]);
+    if (isAdmin()) state.orderTestTo = await db.getOrderTestTo();
     state.suppliesReady = true;
   } catch { /* migration 017 not run yet, or offline */ }
 }
@@ -1786,22 +1795,24 @@ function orderCardHTML(o, { showStore = true } = {}) {
   const s = state.byId.get(o.store_id);
   const [label, cls] = orderTag(o);
   const rec = receiverFor(o.store_id);
-  const open = ['pending', 'failed'].includes(o.status) || orderStuck(o);
+  const open = ['pending', 'approved'].includes(o.status);
   const dupes = open ? recentOrders(o.store_id, o.created_at, o.id) : [];
-  const actions = !open || !isAdmin() ? '' : `<div class="review-actions">
-      ${rec ? `<button class="btn btn-sm approve" data-act="ordersend" data-id="${o.id}"><i class="ti ti-send" aria-hidden="true"></i>${o.status === 'pending' ? 'Approve and send' : 'Try again'}</button>`
-    : `<button class="btn btn-sm btn-primary" data-act="orderreceiver" data-id="${esc(o.store_id)}">Add receiver email to send</button>`}
-      ${o.status === 'pending' ? `<button class="btn btn-sm" data-act="orderedit" data-id="${o.id}">Change</button>` : ''}
-      ${o.status !== 'sending' ? `<button class="btn btn-sm" data-act="orderreject" data-id="${o.id}">Turn down</button>` : ''}
-    </div>`;
+  const test = state.orderTestTo;
+  const b = (act, text, cls = '', icon = '') => `<button class="btn btn-sm ${cls}" data-act="${act}" data-id="${o.id}">${icon ? `<i class="ti ti-${icon}" aria-hidden="true"></i>` : ''}${text}</button>`;
+  const actions = !open || !isAdmin() ? '' : `<div class="review-actions">${o.status === 'approved'
+    ? b('ordersent', 'I sent it', 'approve', 'check') + b('orderopen', 'Open Outlook again') + (onPhone() ? b('ordermail', 'Other mail app') : '') + b('ordercopy', 'Copy email') + b('orderreject', 'Cancel order')
+    : (rec || test ? b('orderopen', 'Approve and open Outlook', 'approve', 'mail')
+      : `<button class="btn btn-sm btn-primary" data-act="orderreceiver" data-id="${esc(o.store_id)}">Add receiver email to approve</button>`)
+      + b('orderedit', 'Change') + b('orderreject', 'Turn down')}</div>`;
+  const goesTo = o.status === 'approved' ? (o.sent_to || []).join(', ') : test || (rec ? [rec.name, rec.emails.join(', ')].filter(Boolean).join(' · ') : '');
   return `<article class="task-card order-card ${open && isAdmin() ? 'review' : ''}" id="order-${o.id}">
     <div class="task-title"><b>${showStore ? `${esc(s?.name || o.store_id)} ${esc(city(s))}` : 'Supply order'}</b> <span class="tag rv-${cls}">${esc(label)}</span></div>
     <ul class="order-items">${o.items.map((i) => `<li><b>${i.qty}</b><span>${esc(i.name)}${itemCodes(i) ? `<small>${esc(itemCodes(i))}</small>` : ''}</span></li>`).join('')}</ul>
     ${o.note ? `<div class="issue-fix"><b>Note for the receiver</b><br>${esc(o.note)}</div>` : ''}
     <div class="task-meta"><span>${esc(o.requested_by_name || 'Someone')} · ${esc(fmtDateTime(o.created_at))}</span></div>
-    ${open && rec ? `<div class="task-meta"><span>Goes to ${esc([rec.name, rec.emails.join(', ')].filter(Boolean).join(' · '))}</span></div>` : ''}
+    ${open && goesTo ? `<div class="task-meta"><span>${(o.status === 'approved' ? o.is_test : test) ? 'Test only, goes to' : 'Goes to'} ${esc(goesTo)}</span></div>` : ''}
+    ${o.status === 'approved' && isAdmin() ? '<div class="order-warn">Did the email go out from Outlook? Tap "I sent it" so your team knows.</div>' : ''}
     ${o.status === 'sent' ? `<div class="task-meta"><span>Emailed to ${esc((o.sent_to || []).join(', '))} · ${esc(fmtDateTime(o.sent_at))}</span></div>` : ''}
-    ${o.status === 'failed' ? `<div class="task-sentback">${esc(o.error || 'The email did not go out.')}</div>` : ''}
     ${o.status === 'rejected' && o.review_note ? `<div class="task-sentback">${esc(o.review_note)}</div>` : ''}
     ${dupes.length ? `<div class="order-warn"><b>Ordered recently</b><br>${dupes.slice(0, 2).map((d) => esc(orderSummary(d))).join('<br>')}</div>` : ''}
     ${actions}
@@ -1829,15 +1840,59 @@ function showOrder(id) {
   if (el) { el.classList.add('flash'); setTimeout(() => el.scrollIntoView({ block: 'center' }), 50); }
 }
 
-async function sendOrder(id, btn) {
+// The email itself. It goes out from the admin's own Outlook, so nothing here sends anything.
+function orderEmail(o) {
+  const s = state.byId.get(o.store_id), rec = receiverFor(o.store_id);
+  const place = [s?.name || o.store_id, city(s)].filter(Boolean).join(', ');
+  const lines = o.items.map((i) => `${i.qty} x ${i.name}${[i.eam && `EAM ${i.eam}`, i.part && `Part/CAO ${i.part}`, i.supplier, i.uom, i.op_supp === 'Yes' && 'Order thru Op. Supp.'].filter(Boolean).map((t) => `, ${t}`).join('')}`);
+  return {
+    to: (o.sent_to || []).join(','),
+    subject: `${o.is_test ? '[TEST] ' : ''}Floor care supply order: ${place}`,
+    body: [...(o.is_test ? ['This is a test of the CSMD ordering app. Please do not order anything.', ''] : []),
+      `Hello${rec?.name ? ' ' + rec.name : ''},`, '',
+      `Could you please order the floor care supplies below for our overnight crew at ${place}?`, '', ...lines,
+      ...(o.note ? ['', `Note: ${o.note}`] : []), '',
+      'If any of this is already on order, or a quantity looks wrong for your store, please reply before placing it and we will fix the list.', '',
+      'Thank you,', ...(state.me?.full_name ? [state.me.full_name] : []), 'CSG Inc. Floor Care', `Order ${o.id}`].join('\r\n')
+  };
+}
+const onPhone = () => /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+// Phones: the Outlook app. Computers: whatever opens email links (Outlook, if it is the default).
+function openOrderEmail(o, anyApp = false) {
+  const m = orderEmail(o), enc = encodeURIComponent;
+  const link = (body) => (onPhone() && !anyApp ? `ms-outlook://compose?to=${enc(m.to)}&subject=${enc(m.subject)}&body=${enc(body)}`
+    : `mailto:${m.to.split(',').map(enc).join(',').replace(/%40/g, '@')}?subject=${enc(m.subject)}&body=${enc(body)}`);
+  let url = link(m.body);
+  if (!onPhone() && url.length > 1900) { // Windows cuts off long email links
+    copyText(m.body);
+    url = link('');
+    showToast('Long order: the text is copied. Click in the email and press Ctrl+V.', { duration: 12000 });
+  }
+  location.href = url;
+}
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch { return false; }
+}
+async function copyOrder(id) {
+  const o = state.supplyOrders.find((x) => x.id === id);
+  if (!o) return;
+  const m = orderEmail(o);
+  const ok = await copyText(`To: ${m.to}\r\nSubject: ${m.subject}\r\n\r\n${m.body}`);
+  showToast(ok ? 'Email copied' : "Couldn't copy on this phone.", { error: !ok });
+}
+async function approveOrder(id, btn, anyApp = false) {
   if (btn.disabled) return;
   btn.disabled = true;
-  btn.textContent = 'Sending…';
-  let r;
-  try { r = await db.sendSupplyOrder(id); } catch { r = { ok: false, error: "Couldn't reach the order email service. Try again." }; }
-  await refreshOrders();
-  if (r?.ok) showToast(r.test ? `Test email sent to ${r.to.join(', ')}. The store was not emailed.` : `Sent to ${r.to.join(', ')}`, { duration: 6000 });
-  else showToast(r?.error || "Couldn't send the order.", { error: true, duration: 7000 });
+  try {
+    openOrderEmail(await db.approveSupplyOrder(id), anyApp); // saved before leaving for Outlook
+    await refreshOrders();
+  } catch (e) { btn.disabled = false; showToast(friendlyDbError(e), { error: true }); }
+}
+async function confirmOrderSent(id, btn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try { await db.confirmSupplyOrderSent(id); await refreshOrders(); showToast('Marked as sent'); }
+  catch (e) { btn.disabled = false; showToast(friendlyDbError(e), { error: true }); }
 }
 
 let orderDraft = { id: null, qty: {}, other: [], cat: 'all' };
@@ -1855,7 +1910,7 @@ function openOrderSheet(storeId, editId = null) {
   $('orderStore').value = o?.store_id || storeId || '';
   $('orderStore').disabled = !!o;
   $('orderTitle').textContent = o ? 'Change order' : 'Order supplies';
-  $('orderSub').textContent = o ? `Asked for by ${o.requested_by_name || 'the team'}` : 'An admin approves it, then the store receiver gets the email.';
+  $('orderSub').textContent = o ? `Asked for by ${o.requested_by_name || 'the team'}` : 'An admin approves it, then emails the store receiver.';
   $('orderNote').value = o?.note || '';
   $('orderSave').textContent = o ? 'Save changes' : 'Send for approval';
   $('orderError').hidden = true;
@@ -1936,7 +1991,7 @@ async function saveOrder() {
     closeSheet('orderSheet');
     await refreshOrders();
     if (orderDraft.id) showToast('Order changed');
-    else if (isAdmin()) showToast('Order saved. Approve it to send the email.', { action: 'Review', onAction: () => { switchScreen('tasks'); showOrder(Number(id)); }, duration: 8000 });
+    else if (isAdmin()) showToast('Order saved. Approve it to open the email.', { action: 'Review', onAction: () => { switchScreen('tasks'); showOrder(Number(id)); }, duration: 8000 });
     else showToast('Sent for approval');
   } catch (e) { fail(friendlyDbError(e)); }
   btn.disabled = false;

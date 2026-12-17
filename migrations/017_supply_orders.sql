@@ -1,5 +1,5 @@
 -- CSMD: supply orders. A supervisor enters what a store needs, an admin approves it,
--- and the "supply-order" Edge Function emails the list and a PDF to the store's receiver.
+-- and Outlook opens on the admin's phone or computer with the email to the store's receiver filled in.
 -- Run AFTER 016. Paste all in Supabase → SQL Editor, nothing highlighted, Run. Safe to run again.
 
 -- ── What can be ordered ───────────────────────────────────────────────
@@ -92,13 +92,13 @@ create table if not exists public.store_receivers (
 );
 
 -- ── Orders ────────────────────────────────────────────────────────────
--- pending → sending → sent, or pending → rejected. "failed" = the email didn't go out; an admin can retry.
+-- pending → approved (email opened in Outlook) → sent (the admin confirms it went out), or → rejected.
 create table if not exists public.supply_orders (
   id                bigserial primary key,
   store_id          text not null references public.stores(id) on delete cascade,
   items             jsonb not null,
   note              text not null default '',
-  status            text not null default 'pending' check (status in ('pending', 'sending', 'sent', 'failed', 'rejected')),
+  status            text not null default 'pending',
   requested_by      uuid references public.profiles(id) on delete set null,
   requested_by_name text not null default '',
   created_at        timestamptz not null default now(),
@@ -107,9 +107,22 @@ create table if not exists public.supply_orders (
   review_note       text,
   sent_to           text[],
   sent_at           timestamptz,
-  is_test           boolean not null default false,
-  error             text
+  is_test           boolean not null default false
 );
+alter table public.supply_orders drop constraint if exists supply_orders_status_check;
+update public.supply_orders set status = 'pending' where status in ('sending', 'failed');
+alter table public.supply_orders add constraint supply_orders_status_check check (status in ('pending', 'approved', 'sent', 'rejected'));
+
+-- 'order_test_to': while this has an address, order emails are addressed there instead of to the stores.
+create table if not exists public.supply_settings (key text primary key, value text not null default '');
+alter table public.supply_settings enable row level security;
+drop policy if exists supply_settings_admin on public.supply_settings;
+create policy supply_settings_admin on public.supply_settings for all to authenticated
+  using (public.my_role() = 'admin') with check (public.my_role() = 'admin');
+revoke all on public.supply_settings from anon, authenticated;
+grant select, insert, update, delete on public.supply_settings to authenticated;
+grant all on public.supply_settings to service_role;
+
 create index if not exists supply_orders_store_idx on public.supply_orders(store_id, created_at desc);
 
 -- Admins and supervisors can look. Orders change only through the functions below; receivers only by an admin.
@@ -183,10 +196,40 @@ begin
   if my_role() <> 'admin' then raise exception 'Only an admin can do this'; end if;
   if length(trim(coalesce(p_note, ''))) < 3 then raise exception 'Say why it is being turned down'; end if;
   update supply_orders set status = 'rejected', review_note = left(trim(p_note), 500), reviewed_by_name = my_name(), reviewed_at = now()
-    where id = p_order and status in ('pending', 'failed');
+    where id = p_order and status in ('pending', 'approved');
   if not found then raise exception 'This order is not waiting for approval'; end if;
 end
 $$;
+
+-- Admin approves. Returns the order, with who the email is addressed to. Safe to call again to reopen the email.
+create or replace function public.approve_supply_order(p_order bigint) returns public.supply_orders
+language plpgsql security definer set search_path = public as $$
+declare o supply_orders%rowtype; test text; dest text[];
+begin
+  if my_role() <> 'admin' then raise exception 'Only an admin can do this'; end if;
+  select * into o from supply_orders where id = p_order for update;
+  if o.id is null or o.status not in ('pending', 'approved') then raise exception 'This order is not waiting for approval'; end if;
+  select nullif(trim(value), '') into test from supply_settings where key = 'order_test_to';
+  if test is not null then dest := array[test];
+  else select emails into dest from store_receivers where store_id = o.store_id; end if;
+  if dest is null then raise exception 'Add the receiver email for this store first'; end if;
+  update supply_orders set status = 'approved', sent_to = dest, is_test = test is not null, reviewed_by_name = my_name(), reviewed_at = now()
+    where id = p_order returning * into o;
+  return o;
+end
+$$;
+
+-- Admin confirms the email went out.
+create or replace function public.confirm_supply_order_sent(p_order bigint) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if my_role() <> 'admin' then raise exception 'Only an admin can do this'; end if;
+  update supply_orders set status = 'sent', sent_at = now() where id = p_order and status = 'approved';
+  if not found then raise exception 'This order is not waiting for approval'; end if;
+end
+$$;
+revoke all on function public.approve_supply_order(bigint), public.confirm_supply_order_sent(bigint) from public, anon;
+grant execute on function public.approve_supply_order(bigint), public.confirm_supply_order_sent(bigint) to authenticated;
 
 revoke all on function public.submit_supply_order(text, jsonb, text, bigint), public.reject_supply_order(bigint, text) from public, anon;
 grant execute on function public.submit_supply_order(text, jsonb, text, bigint), public.reject_supply_order(bigint, text) to authenticated;
