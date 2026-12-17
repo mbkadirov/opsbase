@@ -5,8 +5,9 @@
 //   RESEND_API_KEY   from resend.com, after csginc.com is verified there
 //   ORDER_FROM       CSG Floor Care <orders@csginc.com>
 //   ORDER_REPLY_TO   where receivers' replies go
+//   ORDER_TEST_TO    who gets the test emails. Leave out to send them to the admin who approved the order.
 //   ORDERS_LIVE      leave out while testing. Until it is exactly  yes  every email goes
-//                    to the admin who approved the order, never to a store.
+//                    to ORDER_TEST_TO, never to a store.
 // (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided automatically.)
 
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
@@ -30,6 +31,7 @@ const day = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZon
 const longDay = (iso: string) => new Date(iso).toLocaleDateString('en-US', { timeZone: 'America/New_York', month: 'long', day: 'numeric', year: 'numeric' });
 // "3900 W Tilghman St, Allentown, PA 18104" → "Allentown, PA"
 const town = (a: string | null) => { const m = (a ?? '').match(/,\s*([^,]+),\s*([A-Z]{2})\b[^,]*$/); return m ? `${m[1].trim()}, ${m[2]}` : a ?? ''; };
+const TEST_LINE = 'This is a test of the CSMD ordering app. Please do not order anything.';
 const total = (items: Item[]) => items.reduce((n, i) => n + i.qty, 0);
 
 async function orderPdf(o: Order, s: Store): Promise<string> {
@@ -133,7 +135,8 @@ Deno.serve(async (req) => {
     db.from('stores').select('name, address').eq('id', before.store_id).single(),
     db.from('store_receivers').select('name, emails').eq('store_id', before.store_id).maybeSingle()
   ]);
-  const to: string[] = live ? rec?.emails ?? [] : [me.email ?? who.user.email!];
+  const testTo = env('ORDER_TEST_TO').split(/[,;\s]+/).filter(Boolean);
+  const to: string[] = live ? rec?.emails ?? [] : testTo.length ? testTo : [me.email ?? who.user.email!];
   if (!store || !to.length) return json({ ok: false, error: "Add the receiver's email for this store first." });
 
   // Take the order so two taps (or two admins) can't send it twice. One stuck for 5 minutes can be taken again.
@@ -153,7 +156,9 @@ Deno.serve(async (req) => {
       headers: { Authorization: `Bearer ${env('RESEND_API_KEY')}`, 'Content-Type': 'application/json', 'Idempotency-Key': `csmd-supply-${live ? 'live' : 'test'}-${o.id}` },
       body: JSON.stringify({
         from: env('ORDER_FROM'), to, ...(env('ORDER_REPLY_TO') ? { reply_to: env('ORDER_REPLY_TO') } : {}),
-        subject: live ? mail.subject : `[TEST] ${mail.subject}`, html: mail.html, text: mail.text,
+        subject: live ? mail.subject : `[TEST] ${mail.subject}`,
+        html: live ? mail.html : `<p style="font-family:Arial,sans-serif;font-size:15px"><b>${TEST_LINE}</b></p>${mail.html}`,
+        text: live ? mail.text : `${TEST_LINE}\n\n${mail.text}`,
         attachments: [{ filename: `${store.name.replace(/[^A-Za-z0-9]+/g, '_')}_Floor_Care_Order_${day(o.created_at)}.pdf`, content: await orderPdf(o, store) }]
       }),
       signal: AbortSignal.timeout(20_000)
