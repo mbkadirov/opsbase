@@ -237,14 +237,16 @@
 
       <div class="section-head">
         <h2 class="section-title">Issues</h2>
-        <button class="btn btn-primary btn-sm" id="detailLogBtn"><i class="ti ti-plus" aria-hidden="true"></i>Log issue</button>
+        <div class="cal-head-actions">
+          <button class="btn btn-sm" id="detailOrderBtn" hidden><i class="ti ti-package" aria-hidden="true"></i>Order supplies</button>
+          <button class="btn btn-primary btn-sm" id="detailLogBtn"><i class="ti ti-plus" aria-hidden="true"></i>Log issue</button>
+        </div>
       </div>
       <div class="issue-list" id="detailIssueList"></div>
 
       <div id="detailOrders" hidden>
         <div class="section-head">
           <h2 class="section-title">Supply orders</h2>
-          <button class="btn btn-primary btn-sm" id="detailOrderBtn"><i class="ti ti-plus" aria-hidden="true"></i>Order supplies</button>
         </div>
         <div class="receiver-row">
           <p id="receiverLine"></p>

@@ -523,3 +523,6 @@ input[type=email]:focus, input[type=password]:focus { border-color: var(--accent
 .order-card.flash { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .order-card .review-actions .btn:first-child { grid-column: 1 / -1; }
 .order-card .tag { display: inline-block; white-space: nowrap; }
+/* Narrow phones: drop the icons so both store buttons stay on one line. */
+#scDetail .section-head { flex-wrap: wrap; }
+@media (max-width: 380px) { #scDetail .section-head .btn i { display: none; } }

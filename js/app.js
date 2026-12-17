@@ -1807,9 +1807,9 @@ function orderCardHTML(o, { showStore = true } = {}) {
 
 function renderStoreOrders(s) {
   $('detailOrders').hidden = !canOrder();
+  $('detailOrderBtn').hidden = !canOrder() || !isActiveStore(s);
   if (!canOrder()) return;
   const rec = receiverFor(s.id);
-  $('detailOrderBtn').hidden = !isActiveStore(s);
   $('receiverLine').textContent = rec ? `Receiver: ${[rec.name, rec.emails.join(', ')].filter(Boolean).join(' · ')}` : 'No receiver email yet';
   $('receiverBtn').hidden = !isAdmin();
   $('receiverBtn').textContent = rec ? 'Edit' : 'Add';
