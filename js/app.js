@@ -556,7 +556,8 @@ function bindEvents() {
     else if (act === 'logissue') openNote('taskissue', Number(id), logIssueText(Number(id)));
     else if (act === 'logfollow') followUpFromLog(Number(id));
     else if (act === 'orderopen') approveOrder(Number(id), t);
-    else if (act === 'ordermail') approveOrder(Number(id), t, true);
+    else if (act === 'ordermail') approveOrder(Number(id), t, 'mail');
+    else if (act === 'ordershare') approveOrder(Number(id), t, 'share');
     else if (act === 'ordersent') confirmOrderSent(Number(id), t);
     else if (act === 'orderedit') openOrderSheet(null, Number(id));
     else if (act === 'orderreject') openNote('orderreject', Number(id));
@@ -1800,8 +1801,8 @@ function orderCardHTML(o, { showStore = true } = {}) {
   const test = state.orderTestTo;
   const b = (act, text, cls = '', icon = '') => `<button class="btn btn-sm ${cls}" data-act="${act}" data-id="${o.id}">${icon ? `<i class="ti ti-${icon}" aria-hidden="true"></i>` : ''}${text}</button>`;
   const actions = !open || !isAdmin() ? '' : `<div class="review-actions">${o.status === 'approved'
-    ? b('ordersent', 'I sent it', 'approve', 'check') + b('orderopen', 'Open Outlook again') + (onPhone() ? b('ordermail', 'Other mail app') : '') + b('orderreject', 'Cancel order')
-    : (rec || test ? b('orderopen', 'Approve and open Outlook', 'approve', 'mail')
+    ? b('ordersent', 'I sent it', 'approve', 'check') + b('orderopen', onPhone() ? 'Open Outlook again' : 'Get the email again') + (canAttach() ? b('ordershare', 'Attach PDF') : '') + (onPhone() ? b('ordermail', 'Other mail app') : '') + b('orderreject', 'Cancel order')
+    : (rec || test ? b('orderopen', onPhone() ? 'Approve and open Outlook' : 'Approve and get email', 'approve', 'mail') + (canAttach() ? b('ordershare', 'Approve and attach PDF', 'wide', 'paperclip') : '')
       : `<button class="btn btn-sm btn-primary" data-act="orderreceiver" data-id="${esc(o.store_id)}">Add receiver email to approve</button>`)
       + b('orderedit', 'Change') + b('orderreject', 'Turn down')}</div>`;
   const goesTo = o.status === 'approved' ? (o.sent_to || []).join(', ') : test || (rec ? [rec.name, rec.emails.join(', ')].filter(Boolean).join(' · ') : '');
@@ -1811,7 +1812,9 @@ function orderCardHTML(o, { showStore = true } = {}) {
     ${o.note ? `<div class="issue-fix"><b>Note for the receiver</b><br>${esc(o.note)}</div>` : ''}
     <div class="task-meta"><span>${esc(o.requested_by_name || 'Someone')} · ${esc(fmtDateTime(o.created_at))}</span></div>
     ${open && goesTo ? `<div class="task-meta"><span>${(o.status === 'approved' ? o.is_test : test) ? 'Test only, goes to' : 'Goes to'} ${esc(goesTo)}</span></div>` : ''}
-    ${o.status === 'approved' && isAdmin() ? '<div class="order-warn">Sent it from Outlook? Tap "I sent it" so your team knows.</div>' : ''}
+    ${o.status === 'approved' && isAdmin() ? `<div class="order-warn">${onPhone()
+      ? (canAttach() ? 'Outlook opens with a link to the PDF. With "Attach PDF" you pick Outlook and type the address yourself.' : '')
+      : `Open <b>${esc(orderFile(o))}.eml</b> from your downloads and click Send.`} Once it is sent, tap "I sent it" so your team knows.</div>` : ''}
     ${o.pdf_path ? `<a class="task-link order-pdf" href="${esc(db.orderPdfUrl(o.pdf_path))}" target="_blank" rel="noopener"><i class="ti ti-file-type-pdf" aria-hidden="true"></i> Open the PDF</a>` : ''}
     ${o.status === 'sent' ? `<div class="task-meta"><span>Emailed to ${esc((o.sent_to || []).join(', '))} · ${esc(fmtDateTime(o.sent_at))}</span></div>` : ''}
     ${o.status === 'rejected' && o.review_note ? `<div class="task-sentback">${esc(o.review_note)}</div>` : ''}
@@ -1845,59 +1848,104 @@ function showOrder(id) {
 }
 
 // The email itself. It goes out from the admin's own Outlook, so nothing here sends anything.
+//   Computer: an email file that classic Outlook opens ready to send, with the table in it and the PDF attached.
+//   Phone: Outlook opens with the text and a link to the PDF (apps can't pass it an address and a file together),
+//          or "Attach PDF" shares the real file and the person adds the address.
 const orderPlace = (o) => [state.byId.get(o.store_id)?.name || o.store_id, city(state.byId.get(o.store_id))].filter(Boolean).join(', ');
-function orderEmail(o, { short = false } = {}) {
+const orderFile = (o) => `${(state.byId.get(o.store_id)?.name || o.store_id).replace(/[^A-Za-z0-9]+/g, '_')}_Order_${o.id}`;
+const onPhone = () => /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+const canAttach = () => onPhone() && !!navigator.canShare?.({ files: [new File(['x'], 'x.pdf', { type: 'application/pdf' })] });
+
+// how: 'link' (text with a link to the PDF) or 'file' (the PDF is attached)
+function orderEmail(o, how) {
   const rec = receiverFor(o.store_id), place = orderPlace(o);
-  const pdf = o.pdf_path ? db.orderPdfUrl(o.pdf_path) : '';
-  const lines = short ? [`The full list of ${o.items.length} items is in the PDF.`]
-    : o.items.map((i) => `${i.qty} x ${i.name}${[i.supplier, i.part, i.uom].some(Boolean) ? ` (${[[i.supplier, i.part].filter(Boolean).join(' '), i.uom].filter(Boolean).join(', ')})` : ''}`);
+  const pdf = how === 'link' && o.pdf_path ? db.orderPdfUrl(o.pdf_path) : '';
+  const before = [...(o.is_test ? ['This is a test of the CSMD ordering app. Please do not order anything.'] : []),
+    `Hello${rec?.name ? ' ' + rec.name : ''},`,
+    `Could you please order the floor care supplies below for our overnight crew at ${place}?${how === 'file' ? ' The same list is attached as a PDF.' : ''}`];
+  const after = [...(o.note ? [`Note: ${o.note}`] : []),
+    'If any of this is already on order, or a quantity looks wrong for your store, please reply before placing it and we will fix the list.'];
+  const sign = ['Thank you,', ...(state.me?.full_name ? [state.me.full_name] : []), 'CSG Inc. Floor Care', `Order ${o.id}`];
+  const lines = o.items.map((i) => `${i.qty} x ${i.name}${[i.supplier, i.part, i.uom].some(Boolean) ? ` (${[[i.supplier, i.part].filter(Boolean).join(' '), i.uom].filter(Boolean).join(', ')})` : ''}`);
+  // Styles sit on every cell because mail apps drop style sheets.
+  const cell = (tag, t, bold = false) => `<${tag} style="border:1px solid #999999;padding:6px 8px;text-align:left;vertical-align:top;${tag === 'th' ? 'background:#e6e6e6;' : ''}">${bold ? `<b>${t}</b>` : t}</${tag}>`;
+  const para = (t) => `<p style="margin:0 0 12px 0">${esc(t)}</p>`;
+  const table = `<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;border:1px solid #999999;font-family:Arial,sans-serif;font-size:14px"><tr>${
+    ['UOM', 'Supplier', 'Supplier Part/CAO Number', 'Description', 'QTY. Needed'].map((h) => cell('th', h)).join('')}</tr>${
+    o.items.map((i) => `<tr>${[i.uom, i.supplier, i.part, i.name].map((t) => cell('td', esc(t || '-'))).join('')}${cell('td', i.qty, true)}</tr>`).join('')}</table>`;
   return {
     to: (o.sent_to || []).join(','),
     subject: `${o.is_test ? '[TEST] ' : ''}Floor care supply order: ${place}`,
-    body: [...(o.is_test ? ['This is a test of the CSMD ordering app. Please do not order anything.', ''] : []),
-      `Hello${rec?.name ? ' ' + rec.name : ''},`, '',
-      `Could you please order the floor care supplies below for our overnight crew at ${place}?`, '',
-      ...(pdf ? ['Order form (PDF):', pdf, ''] : []), ...lines,
-      ...(o.note ? ['', `Note: ${o.note}`] : []), '',
-      'If any of this is already on order, or a quantity looks wrong for your store, please reply before placing it and we will fix the list.', '',
-      'Thank you,', ...(state.me?.full_name ? [state.me.full_name] : []), 'CSG Inc. Floor Care', `Order ${o.id}`].join('\r\n')
+    body: [...before.flatMap((t) => [t, '']), ...(pdf ? ['Order form (PDF):', pdf, ''] : []), ...lines, '', ...after.flatMap((t) => [t, '']), ...sign].join('\r\n'),
+    html: `<html><head><meta charset="utf-8"></head><body style="font-family:Arial,sans-serif;font-size:15px">${before.map(para).join('')}${table}<p style="margin:0">&nbsp;</p>${after.map(para).join('')}<p style="margin:0">${sign.map(esc).join('<br>')}</p></body></html>`
   };
 }
-const onPhone = () => /android|iphone|ipad|ipod/i.test(navigator.userAgent);
-// Phones: the Outlook app. Computers: whatever opens email links (Outlook, if it is the default).
-function openOrderEmail(o, anyApp = false) {
-  const enc = encodeURIComponent;
-  const link = (m) => (onPhone() && !anyApp ? `ms-outlook://compose?to=${enc(m.to)}&subject=${enc(m.subject)}&body=${enc(m.body)}`
-    : `mailto:${m.to.split(',').map(enc).join(',').replace(/%40/g, '@')}?subject=${enc(m.subject)}&body=${enc(m.body)}`);
-  let url = link(orderEmail(o));
-  // Windows cuts off long email links, so a long order points to the PDF for its list.
-  if (!onPhone() && url.length > 1900 && o.pdf_path) url = link(orderEmail(o, { short: true }));
-  location.href = url;
+
+// An unsent email as a file. "X-Unsent" makes Outlook open it ready to edit and send, from the default account.
+async function emailFile(m, pdf, pdfName) {
+  const b64 = (bytes) => { let t = ''; for (let k = 0; k < bytes.length; k += 8192) t += String.fromCharCode(...bytes.subarray(k, k + 8192)); return btoa(t); };
+  const wrap = (t) => t.replace(/.{76}/g, '$&\r\n');
+  const text = (t) => b64(new TextEncoder().encode(t));
+  const plain = (t) => t.replace(/[\r\n]+/g, ' ');
+  const subject = plain(m.subject);
+  const mark = `csmd-${crypto.randomUUID()}`;
+  return new Blob([[
+    `To: ${plain(m.to).replace(/,/g, ', ')}`,
+    `Subject: ${/^[\x20-\x7e]*$/.test(subject) ? subject : `=?UTF-8?B?${text(subject)}?=`}`,
+    'X-Unsent: 1', 'MIME-Version: 1.0', `Content-Type: multipart/mixed; boundary="${mark}"`, '',
+    `--${mark}`, 'Content-Type: text/html; charset="utf-8"', 'Content-Transfer-Encoding: base64', '', wrap(text(m.html)), '',
+    `--${mark}`, `Content-Type: application/pdf; name="${pdfName}"`, 'Content-Transfer-Encoding: base64', `Content-Disposition: attachment; filename="${pdfName}"`, '',
+    wrap(b64(new Uint8Array(await pdf.arrayBuffer()))), '', `--${mark}--`, ''
+  ].join('\r\n')], { type: 'message/rfc822' });
 }
-async function makeOrderPdf(o, test) {
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+async function buildOrderPdf(o, test) {
   const { orderPdf } = await import('./orderPdf.js');
-  const file = await orderPdf({ id: o.id, place: orderPlace(o), items: o.items, note: o.note, test,
+  return orderPdf({ id: o.id, place: orderPlace(o), items: o.items, note: o.note, test,
     date: new Date(o.created_at).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) });
-  const name = `${(state.byId.get(o.store_id)?.name || o.store_id).replace(/[^A-Za-z0-9]+/g, '_')}_Order_${o.id}_${crypto.randomUUID().replace(/-/g, '')}.pdf`;
-  return db.uploadOrderPdf(name, file);
 }
-async function approveOrder(id, btn, anyApp = false) {
+// way: 'outlook' | 'mail' (other mail app, phones) | 'share' (PDF attached, phones)
+async function approveOrder(id, btn, way = 'outlook') {
   if (btn.disabled) return;
   const o = state.supplyOrders.find((x) => x.id === id);
   const label = btn.innerHTML;
   btn.disabled = true;
   btn.textContent = 'Opening…';
+  const linked = onPhone() && way !== 'share'; // only this way needs the uploaded PDF
   try {
     const test = !!state.orderTestTo;
-    let pdf = null;
-    if (!o.pdf_path || o.status === 'pending' || o.is_test !== test) pdf = await makeOrderPdf(o, test);
-    const row = await db.approveSupplyOrder(id, pdf); // saved before leaving for Outlook
-    openOrderEmail(row, anyApp);
+    const pdf = await buildOrderPdf(o, test);
+    let path = null;
+    if (!o.pdf_path || o.status === 'pending' || o.is_test !== test) {
+      try { path = await db.uploadOrderPdf(`${orderFile(o)}_${crypto.randomUUID().replace(/-/g, '')}.pdf`, pdf); }
+      catch (e) { if (linked) throw e; }
+    }
+    const row = await db.approveSupplyOrder(id, path); // saved before leaving for Outlook
+    const pdfName = `${orderFile(o)}.pdf`;
+    if (way === 'share') {
+      const m = orderEmail(row, 'file');
+      await navigator.share({ files: [new File([pdf], pdfName, { type: 'application/pdf' })], title: m.subject, text: m.body })
+        .catch((e) => { if (e.name !== 'AbortError') showToast("Couldn't open the share menu. Use Outlook instead.", { error: true }); });
+    } else if (linked) {
+      const m = orderEmail(row, 'link'), enc = encodeURIComponent;
+      location.href = way === 'outlook' ? `ms-outlook://compose?to=${enc(m.to)}&subject=${enc(m.subject)}&body=${enc(m.body)}`
+        : `mailto:${m.to.split(',').map(enc).join(',').replace(/%40/g, '@')}?subject=${enc(m.subject)}&body=${enc(m.body)}`;
+    } else {
+      download(await emailFile(orderEmail(row, 'file'), pdf, pdfName), `${orderFile(o)}.eml`);
+      showToast(`Email ready. Open ${orderFile(o)}.eml from your downloads, then click Send.`, { duration: 12000 });
+    }
     await refreshOrders();
   } catch (e) {
     btn.disabled = false; btn.innerHTML = label;
     showToast(/bucket|row-level|find the function|column/i.test(e.message) ? 'CSMD needs its database update first. Run the latest setup file in Supabase.'
-      : /receiver|Only an admin|not waiting/i.test(e.message) ? friendlyDbError(e) : "Couldn't make the order PDF. Check your connection and try again.", { error: true, duration: 6000 });
+      : /receiver|Only an admin|not waiting/i.test(e.message) ? friendlyDbError(e) : "Couldn't make the order email. Check your connection and try again.", { error: true, duration: 6000 });
   }
 }
 async function confirmOrderSent(id, btn) {
@@ -2003,7 +2051,7 @@ async function saveOrder() {
     closeSheet('orderSheet');
     await refreshOrders();
     if (orderDraft.id) showToast('Order changed');
-    else if (isAdmin()) showToast('Order saved. Approve it to open the email.', { action: 'Review', onAction: () => { switchScreen('tasks'); showOrder(Number(id)); }, duration: 8000 });
+    else if (isAdmin()) showToast('Order saved. Approve it to get the email.', { action: 'Review', onAction: () => { switchScreen('tasks'); showOrder(Number(id)); }, duration: 8000 });
     else showToast('Sent for approval');
   } catch (e) { fail(friendlyDbError(e)); }
   btn.disabled = false;

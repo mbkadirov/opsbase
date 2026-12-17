@@ -534,3 +534,4 @@ input[type=email]:focus, input[type=password]:focus { border-color: var(--accent
 #orderSheet .sheet { grid-template-columns: minmax(0, 1fr); }
 #orderFind { min-width: 0; }
 .order-pdf { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; font-size: 14px; min-height: 44px; }
+.order-card .review-actions .btn.wide { grid-column: 1 / -1; }

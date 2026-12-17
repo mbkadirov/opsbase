@@ -81,7 +81,7 @@ export const db = {
     return check(await supabase.rpc('submit_supply_order', { p_store: store, p_items: items, p_note: note, p_order: orderId }));
   },
   async rejectSupplyOrder(id, note) { return check(await supabase.rpc('reject_supply_order', { p_order: id, p_note: note })); },
-  async approveSupplyOrder(id, pdf = null) { return check(await supabase.rpc('approve_supply_order', { p_order: id, p_pdf: pdf })); },
+  async approveSupplyOrder(id, pdf = null) { return check(await supabase.rpc('approve_supply_order', pdf ? { p_order: id, p_pdf: pdf } : { p_order: id })); },
   async uploadOrderPdf(name, file) { return check(await supabase.storage.from('supply-orders').upload(name, file, { contentType: 'application/pdf' })).path; },
   orderPdfUrl(path) {
     // The live app shows PDFs at its own address (see vercel.json); test copies use the storage address.
