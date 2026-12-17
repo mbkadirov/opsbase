@@ -502,3 +502,24 @@ input[type=email]:focus, input[type=password]:focus { border-color: var(--accent
 .task-store[hidden] { display: none; }
 .chips.task-due { padding-bottom: 0; flex: 0 0 auto; }
 .chips.task-due[hidden] { display: none; }
+
+/* ── Supply orders ───────────────────────── */
+.receiver-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; font-size: 14px; color: var(--muted); }
+.receiver-row p { min-width: 0; overflow-wrap: anywhere; }
+.order-warn { font-size: 14px; line-height: 1.45; background: var(--warn-soft); color: var(--text); border-radius: var(--radius-sm); padding: 10px 12px; }
+.order-lines { border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.order-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-top: 1px solid var(--border); }
+.order-line:first-child { border-top: 0; }
+.order-line > div:first-child { flex: 1; min-width: 0; font-size: 15px; line-height: 1.35; }
+.order-line small { display: block; font-size: 13px; color: var(--muted); }
+.order-line.on { background: var(--accent-soft); }
+.stepper { display: flex; align-items: center; gap: 4px; flex: none; }
+.stepper button { width: 44px; height: 44px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--surface); font-size: 20px; line-height: 1; }
+.stepper input[type=text] { width: 46px; min-height: 44px; padding: 0; text-align: center; font-variant-numeric: tabular-nums; }
+.order-items { grid-column: 1 / -1; list-style: none; display: grid; gap: 4px; font-size: 15px; }
+.order-items li { display: grid; grid-template-columns: 34px minmax(0, 1fr); overflow-wrap: anywhere; }
+.order-items b { font-variant-numeric: tabular-nums; }
+.order-card > * { grid-column: 1 / -1; }
+.order-card.flash { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.order-card .review-actions .btn:first-child { grid-column: 1 / -1; }
+.order-card .tag { display: inline-block; white-space: nowrap; }

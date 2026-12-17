@@ -240,6 +240,18 @@
         <button class="btn btn-primary btn-sm" id="detailLogBtn"><i class="ti ti-plus" aria-hidden="true"></i>Log issue</button>
       </div>
       <div class="issue-list" id="detailIssueList"></div>
+
+      <div id="detailOrders" hidden>
+        <div class="section-head">
+          <h2 class="section-title">Supply orders</h2>
+          <button class="btn btn-primary btn-sm" id="detailOrderBtn"><i class="ti ti-plus" aria-hidden="true"></i>Order supplies</button>
+        </div>
+        <div class="receiver-row">
+          <p id="receiverLine"></p>
+          <button class="btn btn-sm" id="receiverBtn">Edit</button>
+        </div>
+        <div class="issue-list" id="detailOrderList"></div>
+      </div>
     </section>
 
     <!-- TASKS -->
@@ -249,7 +261,10 @@
           <h1 class="page-title" id="tasksTitle">Tasks</h1>
           <p class="page-sub" id="tasksSub">Follow-ups with due dates</p>
         </div>
-        <button class="btn btn-ghost" id="newTaskBtn" hidden><i class="ti ti-plus" aria-hidden="true"></i>New task</button>
+        <div class="cal-head-actions">
+          <button class="btn btn-ghost btn-sm" id="tasksOrderBtn" hidden><i class="ti ti-package" aria-hidden="true"></i>Order supplies</button>
+          <button class="btn btn-ghost btn-sm" id="newTaskBtn" hidden><i class="ti ti-plus" aria-hidden="true"></i>New task</button>
+        </div>
       </div>
       <div class="chips" id="taskChips" role="tablist" aria-label="Which tasks">
         <button class="chip" data-val="mine">Mine</button>
@@ -461,6 +476,58 @@
     <div class="sheet-actions">
       <button class="btn btn-ghost" id="taskCancel">Cancel</button>
       <button class="btn btn-primary" id="taskSave">Add follow-up</button>
+    </div>
+  </div>
+</div>
+
+<!-- SUPPLY ORDER -->
+<div class="sheet-overlay" id="orderSheet">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="orderTitle">
+    <div class="sheet-handle"></div>
+    <div>
+      <h2 id="orderTitle">Order supplies</h2>
+      <p class="page-sub" id="orderSub"></p>
+    </div>
+    <div class="field">
+      <label for="orderStore">Store</label>
+      <select id="orderStore"></select>
+    </div>
+    <div class="order-warn" id="orderWarn" hidden></div>
+    <div id="orderLines" class="order-lines"></div>
+    <button type="button" class="btn btn-sm" id="orderAddOther"><i class="ti ti-plus" aria-hidden="true"></i>Something not on the list</button>
+    <div class="field">
+      <label for="orderNote">Note for the receiver (optional)</label>
+      <textarea id="orderNote" rows="2" maxlength="500" placeholder="Please leave them by the floor machines."></textarea>
+    </div>
+    <p class="field-error" id="orderError" hidden></p>
+    <div class="sheet-actions">
+      <button class="btn btn-ghost" id="orderCancel">Cancel</button>
+      <button class="btn btn-primary" id="orderSave">Send for approval</button>
+    </div>
+  </div>
+</div>
+
+<!-- STORE RECEIVER -->
+<div class="sheet-overlay" id="receiverSheet">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="receiverTitle">
+    <div class="sheet-handle"></div>
+    <div>
+      <h2 id="receiverTitle">Store receiver</h2>
+      <p class="page-sub" id="receiverSub"></p>
+    </div>
+    <div class="field">
+      <label for="receiverName">Name (optional)</label>
+      <input type="text" id="receiverName" maxlength="80">
+    </div>
+    <div class="field">
+      <label for="receiverEmails">Email</label>
+      <input type="text" id="receiverEmails" inputmode="email" autocapitalize="off" autocomplete="off">
+      <p class="field-hint">More than one? Put a comma between them.</p>
+    </div>
+    <p class="field-error" id="receiverError" hidden></p>
+    <div class="sheet-actions">
+      <button class="btn btn-ghost" id="receiverCancel">Cancel</button>
+      <button class="btn btn-primary" id="receiverSave">Save</button>
     </div>
   </div>
 </div>

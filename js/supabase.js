@@ -73,6 +73,22 @@ export const db = {
   },
   async reopenTask(id) { return check(await supabase.rpc('reopen_task', { p_task: id })); },
 
+  async getSupplyItems() { return check(await supabase.from('supply_items').select('*').eq('active', true).order('sort').order('name')); },
+  async getSupplyOrders() { return check(await supabase.from('supply_orders').select('*').order('created_at', { ascending: false }).limit(300)); },
+  async getReceivers() { return check(await supabase.from('store_receivers').select('*')); },
+  async saveReceiver(row) { return check(await supabase.from('store_receivers').upsert({ ...row, updated_at: new Date().toISOString() }).select()); },
+  async submitSupplyOrder(store, items, note, orderId = null) {
+    return check(await supabase.rpc('submit_supply_order', { p_store: store, p_items: items, p_note: note, p_order: orderId }));
+  },
+  async rejectSupplyOrder(id, note) { return check(await supabase.rpc('reject_supply_order', { p_order: id, p_note: note })); },
+  // Approves the order and emails the store's receiver. Returns { ok, test, to } or { ok: false, error }.
+  async sendSupplyOrder(id) {
+    const { data, error } = await supabase.functions.invoke('supply-order', { body: { order_id: id } });
+    if (!error) return data;
+    const body = await error.context?.json?.().catch(() => null);
+    return { ok: false, error: body?.error || "Couldn't reach the order email service. Try again." };
+  },
+
   async myProfile(uid) { return check(await supabase.from('profiles').select('*').eq('id', uid).maybeSingle()); },
   async setMyName(name) { return check(await supabase.rpc('set_my_name', { new_name: name })); },
   async getProfiles() { return check(await supabase.from('profiles').select('*').order('created_at')); },

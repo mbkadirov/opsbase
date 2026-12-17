@@ -28,6 +28,10 @@ const state = {
   assignUser: null,
   tasks: [],
   taskLog: [],
+  supplyItems: [],
+  supplyOrders: [],
+  receivers: [],
+  suppliesReady: false, // false until migration 017 has run
   taskFilter: 'all', // Everyone; crew leads fall back to Mine,
   taskStore: 'all',
   taskDue: 'any', // 'any' | 'today' | 'overdue' — works with Mine / Everyone
@@ -93,8 +97,9 @@ async function start(session) {
     const params = new URLSearchParams(location.search);
     const want = params.get('screen');
     if (want === 'log') resetLogForm();
-    switchScreen(['issues', 'log', 'reports', 'tasks', 'calendar'].includes(want) ? want : params.get('issue') ? 'issues' : 'stores');
+    switchScreen(['issues', 'log', 'reports', 'tasks', 'calendar'].includes(want) ? want : params.get('issue') ? 'issues' : params.get('order') ? 'tasks' : 'stores');
     if (params.get('issue')) openIssue(Number(params.get('issue')));
+    if (params.get('order')) showOrder(Number(params.get('order')));
     if (params.toString()) history.replaceState(null, '', location.pathname);
   } finally {
     state.starting = false;
@@ -396,6 +401,7 @@ async function loadAll() {
       canSeeUsers() ? db.getProfiles().catch(() => []) : Promise.resolve([]),
       db.getAssignments().catch(() => null)
     ]);
+    await loadSupplies();
     if (assignments) state.assignments = assignments;
     state.stores = stores;
     state.issues = issues;
@@ -503,6 +509,17 @@ function bindEvents() {
   $('noteSubmit').addEventListener('click', submitNote);
   $('noteText').addEventListener('input', () => { $('noteError').hidden = true; });
   $('backBtn').addEventListener('click', () => { state.selectedId = null; switchScreen('stores'); });
+  $('detailOrderBtn').addEventListener('click', () => openOrderSheet(state.selectedId));
+  $('receiverBtn').addEventListener('click', () => openReceiver(state.selectedId));
+  $('tasksOrderBtn').addEventListener('click', () => openOrderSheet(''));
+  $('orderStore').addEventListener('change', onOrderStore);
+  $('orderLines').addEventListener('click', onOrderStep);
+  $('orderLines').addEventListener('input', onOrderInput);
+  $('orderAddOther').addEventListener('click', () => { orderDraft.other.push({ name: '', qty: 1 }); renderOrderLines(); $('orderLines').querySelector('[data-other]:last-of-type input')?.focus(); });
+  $('orderCancel').addEventListener('click', () => closeSheet('orderSheet'));
+  $('orderSave').addEventListener('click', saveOrder);
+  $('receiverCancel').addEventListener('click', () => closeSheet('receiverSheet'));
+  $('receiverSave').addEventListener('click', saveReceiver);
   $('detailLogBtn').addEventListener('click', () => { resetLogForm(); $('logStoreId').value = state.selectedId || ''; switchScreen('log'); });
 
   // Delegated clicks for rendered lists
@@ -530,6 +547,10 @@ function bindEvents() {
     else if (act === 'logsendback') openNote('tasksendback', Number(id));
     else if (act === 'logissue') openNote('taskissue', Number(id), logIssueText(Number(id)));
     else if (act === 'logfollow') followUpFromLog(Number(id));
+    else if (act === 'ordersend') sendOrder(Number(id), t);
+    else if (act === 'orderedit') openOrderSheet(null, Number(id));
+    else if (act === 'orderreject') openNote('orderreject', Number(id));
+    else if (act === 'orderreceiver') openReceiver(id);
     else if (act === 'calday') calPickDay(id);
     else if (act === 'calnew') openTaskSheet(null, null, { due: id, storeId: calStoreForNew(), job: true });
   });
@@ -580,7 +601,7 @@ function renderHeader() {
   const badge = $('navBadge');
   badge.hidden = !open;
   badge.textContent = open > 99 ? '99+' : String(open);
-  const mineDue = myOpenTasks().filter((t) => !t.due_date || t.due_date <= today()).length + (isAdmin() ? approvalQueue().length + taskReviewQueue().length : 0);
+  const mineDue = myOpenTasks().filter((t) => !t.due_date || t.due_date <= today()).length + (isAdmin() ? approvalQueue().length + taskReviewQueue().length + orderQueue().length : 0);
   const tb = $('taskBadge');
   tb.hidden = !mineDue;
   tb.textContent = String(mineDue);
@@ -848,6 +869,11 @@ const NOTE_MODES = {
     placeholder: 'Bakery floor drains still clogged after the nightly scrub.',
     sub: () => 'This logs a new open issue for the store. The task is closed.'
   },
+  orderreject: {
+    title: 'Turn down order', label: 'Why?', submit: 'Turn down',
+    placeholder: 'This store got mop heads last week. Order again in January.',
+    sub: () => 'Nothing is emailed to the store. The person who asked sees your note.'
+  },
   invalid: {
     title: 'Mark not valid', label: 'Why is it not valid?', submit: 'Mark not valid',
     placeholder: 'Block Whitener is on the approved chemicals list. Store was mistaken.',
@@ -883,6 +909,7 @@ async function submitNote() {
   const err = $('noteError');
   if (mode === 'resolve' && text.length < 5) { err.textContent = 'Describe what was done to fix it.'; err.hidden = false; return; }
   if ((mode === 'sendback' || mode === 'tasksendback' || mode === 'invalid') && text.length < 3) { err.textContent = 'Say why it is being sent back.'; err.hidden = false; return; }
+  if (mode === 'orderreject' && text.length < 3) { err.textContent = 'Say why it is being turned down.'; err.hidden = false; return; }
   if (mode === 'taskissue' && text.length < 5) { err.textContent = 'Describe the problem.'; err.hidden = false; return; }
   const btn = $('noteSubmit'); btn.disabled = true;
   try {
@@ -904,6 +931,13 @@ async function submitNote() {
       await refreshAfterChange(-1);
       if (mode === 'taskissue') showToast('Issue logged', { action: 'Open', onAction: () => openIssue(Number(newIssue)), duration: 6000 });
       else showToast('Sent back');
+      btn.disabled = false;
+      return;
+    } else if (mode === 'orderreject') {
+      await db.rejectSupplyOrder(id, text);
+      closeSheet('noteSheet'); noteState = null;
+      await refreshOrders();
+      showToast('Order turned down');
       btn.disabled = false;
       return;
     } else if (mode === 'invalid') {
@@ -954,7 +988,7 @@ function friendlyDbError(e) {
   const m = String(e?.message || '');
   if (/function .* does not exist|could not find the function/i.test(m)) return 'CSMD needs a database update before this works. Ask your admin.';
   if (/relation .*tasks.* does not exist|could not find the table/i.test(m)) return 'Tasks need a database update first. Ask your admin.';
-  if (/Only an admin|Only the person|Describe|Say why|already|not waiting|not closed|Write a comment|Use Resolve|Task not found/i.test(m)) return m.replace(/^.*?:\s*/, '') + (m.endsWith('.') ? '' : '.');
+  if (/Only an admin|Only the person|Describe|Say why|already|not waiting|not closed|Write a comment|Use Resolve|Task not found|Pick an active|Add at least|Every item|no longer on|Write the name/i.test(m)) return m.replace(/^.*?:\s*/, '') + (m.endsWith('.') ? '' : '.');
   return "Couldn't save. Check your connection and try again.";
 }
 
@@ -1024,6 +1058,7 @@ function renderTaskStoreFilter() {
     state.tasks.filter((t) => !isJob(t) && (t.status === 'open' || (t.status === 'pending review' && !isAdmin())) && mine(t) && taskDueOk(t)).forEach((t) => add(t.store_id));
     if (isAdmin() && state.taskDue === 'any') {
       approvalQueue().forEach((i) => add(i.store_id));
+      orderQueue().forEach((o) => add(o.store_id));
       taskReviewQueue().forEach((l) => { const t = state.tasks.find((x) => x.id === l.task_id); if (t && !isJob(t)) add(t.store_id); });
     }
   }
@@ -1043,6 +1078,7 @@ function renderTasks() {
   renderTaskStoreFilter();
   $('taskAllChip').hidden = !canSeeUsers();
   $('newTaskBtn').hidden = !isAdmin();
+  $('tasksOrderBtn').hidden = !canOrder();
   if (!canSeeUsers() && state.taskFilter === 'all') state.taskFilter = 'mine';
   document.querySelectorAll('#taskChips .chip, #taskDueChips .chip').forEach((c) => c.classList.toggle('active',
     c.dataset.due ? c.dataset.due === state.taskDue : c.dataset.val === state.taskFilter));
@@ -1065,11 +1101,12 @@ function renderTasks() {
   const overdue = rows.filter((t) => t.status === 'open' && dueInfo(t).cls === 'overdue').length;
   const approvals = state.taskFilter !== 'done' && state.taskDue === 'any' && isAdmin() ? approvalQueue().filter((i) => taskStoreOk(i.store_id)) : [];
   const reviews = state.taskFilter !== 'done' && state.taskDue === 'any' && isAdmin() ? taskReviewQueue().filter(logStoreOk) : [];
-  const toApprove = approvals.length + reviews.length;
+  const orders = state.taskFilter !== 'done' && state.taskDue === 'any' && isAdmin() ? orderQueue().filter((o) => taskStoreOk(o.store_id)) : [];
+  const toApprove = approvals.length + reviews.length + orders.length;
   $('tasksSub').textContent = state.taskFilter === 'done' ? `${rows.length} finished`
     : `${toApprove ? `${toApprove} to approve · ` : ''}${rows.length} open${overdue ? ` · ${overdue} overdue` : ''}`;
   const approvalHTML = toApprove
-    ? `<div class="task-group warn">Needs your approval</div>${reviews.map(reviewCardHTML).join('')}${approvals.map((i) => issueCardHTML(i)).join('')}` : '';
+    ? `<div class="task-group warn">Needs your approval</div>${orders.map((o) => orderCardHTML(o)).join('')}${reviews.map(reviewCardHTML).join('')}${approvals.map((i) => issueCardHTML(i)).join('')}` : '';
   if (!rows.length) {
     list.innerHTML = approvalHTML + (toApprove && state.taskFilter !== 'done'
       ? '<div class="task-group">Follow-ups</div><p class="task-empty">No open follow-ups.</p>'
@@ -1712,10 +1749,204 @@ function renderDetail() {
     <div class="stat"><b>${issues.length - open.length}</b><span>Resolved</span></div>
     <div class="stat ${oldest > 60 ? 'warn' : ''}"><b>${open.length ? oldest : '—'}</b><span>Oldest open, days</span></div>`;
 
+  renderStoreOrders(s);
+
   $('detailIssueList').innerHTML = issues.length
     ? issues.map((i) => issueCardHTML(i, { showPoints: true, showStore: false })).join('')
     : emptyHTML('No issues logged', 'Log one with the button above.');
 }
+
+// ── SUPPLY ORDERS ─────────────────────────────────────────────────────
+// A supervisor asks, an admin approves, then the store's receiver gets the email and PDF.
+const canOrder = () => canSeeUsers() && state.suppliesReady;
+const orderStuck = (o) => o.status === 'sending' && Date.now() - new Date(o.reviewed_at) > 5 * 60e3;
+const orderQueue = () => state.supplyOrders.filter((o) => ['pending', 'failed'].includes(o.status) || orderStuck(o))
+  .sort((a, b) => a.created_at.localeCompare(b.created_at));
+const receiverFor = (storeId) => state.receivers.find((r) => r.store_id === storeId);
+const orderTag = (o) => ({ pending: ['Waiting for approval', 'warn'], sending: ['Sending…', 'warn'], failed: ['Email not sent', 'bad'], rejected: ['Turned down', 'bad'],
+  sent: o.is_test ? ['Test only, store not emailed', 'warn'] : ['Sent to store', 'ok'] }[o.status]);
+// Other orders for the same store in the 14 days before this one.
+const recentOrders = (storeId, before = new Date().toISOString(), skipId = null) => state.supplyOrders.filter((o) => o.store_id === storeId && o.id !== skipId
+  && o.status !== 'rejected' && !o.is_test && o.created_at <= before && new Date(before) - new Date(o.created_at) < 14 * 864e5);
+const orderSummary = (o) => `${fmtDateTime(o.created_at)}, ${o.items.map((i) => `${i.qty} ${i.name}`).join(', ')}`;
+
+async function loadSupplies() {
+  if (!canSeeUsers()) return;
+  try {
+    [state.supplyItems, state.supplyOrders, state.receivers] = await Promise.all([db.getSupplyItems(), db.getSupplyOrders(), db.getReceivers()]);
+    state.suppliesReady = true;
+  } catch { /* migration 017 not run yet, or offline */ }
+}
+async function refreshOrders() { await loadSupplies(); rerender(); }
+
+function orderCardHTML(o, { showStore = true } = {}) {
+  const s = state.byId.get(o.store_id);
+  const [label, cls] = orderTag(o);
+  const rec = receiverFor(o.store_id);
+  const open = ['pending', 'failed'].includes(o.status) || orderStuck(o);
+  const dupes = open ? recentOrders(o.store_id, o.created_at, o.id) : [];
+  const actions = !open || !isAdmin() ? '' : `<div class="review-actions">
+      ${rec ? `<button class="btn btn-sm approve" data-act="ordersend" data-id="${o.id}"><i class="ti ti-send" aria-hidden="true"></i>${o.status === 'pending' ? 'Approve and send' : 'Try again'}</button>`
+    : `<button class="btn btn-sm btn-primary" data-act="orderreceiver" data-id="${esc(o.store_id)}">Add receiver email to send</button>`}
+      ${o.status === 'pending' ? `<button class="btn btn-sm" data-act="orderedit" data-id="${o.id}">Change</button>` : ''}
+      ${o.status !== 'sending' ? `<button class="btn btn-sm" data-act="orderreject" data-id="${o.id}">Turn down</button>` : ''}
+    </div>`;
+  return `<article class="task-card order-card ${open && isAdmin() ? 'review' : ''}" id="order-${o.id}">
+    <div class="task-title"><b>${showStore ? `${esc(s?.name || o.store_id)} ${esc(city(s))}` : 'Supply order'}</b> <span class="tag rv-${cls}">${esc(label)}</span></div>
+    <ul class="order-items">${o.items.map((i) => `<li><b>${i.qty}</b><span>${esc(i.name)}</span></li>`).join('')}</ul>
+    ${o.note ? `<div class="issue-fix"><b>Note for the receiver</b><br>${esc(o.note)}</div>` : ''}
+    <div class="task-meta"><span>${esc(o.requested_by_name || 'Someone')} · ${esc(fmtDateTime(o.created_at))}</span></div>
+    ${open && rec ? `<div class="task-meta"><span>Goes to ${esc([rec.name, rec.emails.join(', ')].filter(Boolean).join(' · '))}</span></div>` : ''}
+    ${o.status === 'sent' ? `<div class="task-meta"><span>Emailed to ${esc((o.sent_to || []).join(', '))} · ${esc(fmtDateTime(o.sent_at))}</span></div>` : ''}
+    ${o.status === 'failed' ? `<div class="task-sentback">${esc(o.error || 'The email did not go out.')}</div>` : ''}
+    ${o.status === 'rejected' && o.review_note ? `<div class="task-sentback">${esc(o.review_note)}</div>` : ''}
+    ${dupes.length ? `<div class="order-warn"><b>Ordered recently</b><br>${dupes.slice(0, 2).map((d) => esc(orderSummary(d))).join('<br>')}</div>` : ''}
+    ${actions}
+  </article>`;
+}
+
+function renderStoreOrders(s) {
+  $('detailOrders').hidden = !canOrder();
+  if (!canOrder()) return;
+  const rec = receiverFor(s.id);
+  $('detailOrderBtn').hidden = !isActiveStore(s);
+  $('receiverLine').textContent = rec ? `Receiver: ${[rec.name, rec.emails.join(', ')].filter(Boolean).join(' · ')}` : 'No receiver email yet';
+  $('receiverBtn').hidden = !isAdmin();
+  $('receiverBtn').textContent = rec ? 'Edit' : 'Add';
+  const rows = state.supplyOrders.filter((o) => o.store_id === s.id).slice(0, 10);
+  $('detailOrderList').innerHTML = rows.length ? rows.map((o) => orderCardHTML(o, { showStore: false })).join('') : emptyHTML('No supply orders yet');
+}
+
+// From an alert: admins land on Tasks, the person who asked lands on the store's page.
+function showOrder(id) {
+  const o = state.supplyOrders.find((x) => x.id === id);
+  if (!o) return;
+  if (!isAdmin() || !orderQueue().includes(o)) openStore(o.store_id);
+  const el = $(`order-${id}`);
+  if (el) { el.classList.add('flash'); setTimeout(() => el.scrollIntoView({ block: 'center' }), 50); }
+}
+
+async function sendOrder(id, btn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  let r;
+  try { r = await db.sendSupplyOrder(id); } catch { r = { ok: false, error: "Couldn't reach the order email service. Try again." }; }
+  await refreshOrders();
+  if (r?.ok) showToast(r.test ? `Test email sent to ${r.to.join(', ')}. The store was not emailed.` : `Sent to ${r.to.join(', ')}`, { duration: 6000 });
+  else showToast(r?.error || "Couldn't send the order.", { error: true, duration: 7000 });
+}
+
+let orderDraft = { id: null, qty: {}, other: [] };
+
+function openOrderSheet(storeId, editId = null) {
+  const o = editId ? state.supplyOrders.find((x) => x.id === editId) : null;
+  orderDraft = { id: o?.id ?? null, qty: {}, other: [] };
+  (o?.items || []).forEach((i) => {
+    if (i.id && state.supplyItems.some((x) => x.id === i.id)) orderDraft.qty[i.id] = i.qty;
+    else orderDraft.other.push({ name: i.name, qty: i.qty });
+  });
+  const stores = state.stores.filter(isActiveStore).sort((a, b) => acctRank(a.account) - acctRank(b.account) || storeNum(a) - storeNum(b));
+  $('orderStore').innerHTML = '<option value="">Select store…</option>' + stores.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} · ${esc(city(s))}</option>`).join('');
+  $('orderStore').value = o?.store_id || storeId || '';
+  $('orderStore').disabled = !!o;
+  $('orderTitle').textContent = o ? 'Change order' : 'Order supplies';
+  $('orderSub').textContent = o ? `Asked for by ${o.requested_by_name || 'the team'}` : 'An admin approves it, then the store receiver gets the email.';
+  $('orderNote').value = o?.note || '';
+  $('orderSave').textContent = o ? 'Save changes' : 'Send for approval';
+  $('orderError').hidden = true;
+  renderOrderLines();
+  openSheet('orderSheet');
+}
+
+function onOrderStore() { orderDraft.qty = {}; $('orderError').hidden = true; renderOrderLines(); }
+
+const stepperHTML = (key, qty, name) => `<div class="stepper" data-key="${key}">
+  <button type="button" data-step="-1" aria-label="Less ${esc(name)}">−</button>
+  <input type="text" inputmode="numeric" maxlength="3" data-qty value="${qty || 0}" aria-label="How many ${esc(name)}">
+  <button type="button" data-step="1" aria-label="More ${esc(name)}">+</button></div>`;
+
+function renderOrderLines() {
+  const sid = $('orderStore').value;
+  const items = state.supplyItems.filter((i) => i.account === state.byId.get(sid)?.account);
+  $('orderLines').innerHTML = items.map((i) => `<div class="order-line ${orderDraft.qty[i.id] ? 'on' : ''}"><div>${esc(i.name)}<small>${esc([i.part, i.uom].filter(Boolean).join(' · '))}</small></div>${stepperHTML(i.id, orderDraft.qty[i.id], i.name)}</div>`).join('')
+    + orderDraft.other.map((x, n) => `<div class="order-line on" data-other="${n}"><div><input type="text" data-name maxlength="120" value="${esc(x.name)}" placeholder="Item and size" aria-label="Other item"></div>${stepperHTML('o' + n, x.qty, 'other item')}</div>`).join('');
+  $('orderLines').hidden = !sid || !(items.length + orderDraft.other.length);
+  $('orderAddOther').hidden = !sid;
+  const recent = sid ? recentOrders(sid, undefined, orderDraft.id) : [];
+  $('orderWarn').hidden = !recent.length;
+  $('orderWarn').innerHTML = recent.length ? `<b>This store already has an order from the last 14 days</b><br>${recent.slice(0, 3).map((o) => esc(orderSummary(o))).join('<br>')}` : '';
+}
+
+function setOrderQty(step, n) {
+  const key = step.dataset.key;
+  const q = Math.max(0, Math.min(999, n || 0));
+  if (key[0] === 'o') orderDraft.other[Number(key.slice(1))].qty = q; else orderDraft.qty[key] = q;
+  step.closest('.order-line').classList.toggle('on', q > 0);
+  $('orderError').hidden = true;
+  return q;
+}
+function onOrderStep(e) {
+  const b = e.target.closest('[data-step]');
+  if (!b) return;
+  const step = b.closest('.stepper'), input = step.querySelector('[data-qty]');
+  input.value = setOrderQty(step, parseInt(input.value, 10) + Number(b.dataset.step) || Math.max(0, Number(b.dataset.step)));
+}
+function onOrderInput(e) {
+  if (e.target.matches('[data-qty]')) {
+    e.target.value = e.target.value.replace(/\D/g, '');
+    setOrderQty(e.target.closest('.stepper'), parseInt(e.target.value, 10));
+  } else if (e.target.matches('[data-name]')) orderDraft.other[Number(e.target.closest('[data-other]').dataset.other)].name = e.target.value;
+}
+
+async function saveOrder() {
+  const fail = (m) => { $('orderError').textContent = m; $('orderError').hidden = false; };
+  const sid = $('orderStore').value;
+  if (!sid) return fail('Pick the store.');
+  const other = orderDraft.other.filter((x) => x.qty > 0);
+  if (other.some((x) => x.name.trim().length < 2)) return fail('Write the name of the other item, or set it to 0.');
+  const items = [...state.supplyItems.filter((i) => orderDraft.qty[i.id] > 0).map((i) => ({ id: i.id, qty: orderDraft.qty[i.id] })),
+    ...other.map((x) => ({ name: x.name.trim(), qty: x.qty }))];
+  if (!items.length) return fail('Add at least one item.');
+  const btn = $('orderSave'); btn.disabled = true;
+  try {
+    const id = await db.submitSupplyOrder(sid, items, $('orderNote').value.trim(), orderDraft.id);
+    closeSheet('orderSheet');
+    await refreshOrders();
+    if (orderDraft.id) showToast('Order changed');
+    else if (isAdmin()) showToast('Order saved. Approve it to send the email.', { action: 'Review', onAction: () => { switchScreen('tasks'); showOrder(Number(id)); }, duration: 8000 });
+    else showToast('Sent for approval');
+  } catch (e) { fail(friendlyDbError(e)); }
+  btn.disabled = false;
+}
+
+let receiverStore = null;
+function openReceiver(storeId) {
+  receiverStore = storeId;
+  const s = state.byId.get(storeId), rec = receiverFor(storeId);
+  $('receiverSub').textContent = `Supply orders for ${s?.name || 'this store'} are emailed here.`;
+  $('receiverName').value = rec?.name || '';
+  $('receiverEmails').value = (rec?.emails || []).join(', ');
+  $('receiverError').hidden = true;
+  openSheet('receiverSheet');
+}
+async function saveReceiver() {
+  const fail = (m) => { $('receiverError').textContent = m; $('receiverError').hidden = false; };
+  const emails = [...new Set($('receiverEmails').value.split(/[,;\s]+/).map((x) => x.trim().toLowerCase()).filter(Boolean))];
+  if (!emails.length) return fail('Enter an email address.');
+  if (emails.length > 5) return fail('Use 5 addresses or fewer.');
+  const bad = emails.find((x) => !/^[^\s@<>"]+@[^\s@<>"]+\.[a-z]{2,}$/.test(x));
+  if (bad) return fail(`Check this address: ${bad}`);
+  const btn = $('receiverSave'); btn.disabled = true;
+  try {
+    await db.saveReceiver({ store_id: receiverStore, name: $('receiverName').value.trim(), emails });
+    closeSheet('receiverSheet');
+    await refreshOrders();
+    showToast('Receiver saved');
+  } catch (e) { fail(friendlyDbError(e)); }
+  btn.disabled = false;
+}
+
 
 // ── LOG / EDIT ────────────────────────────────────────────────────────
 function populateLogStores() {
