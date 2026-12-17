@@ -1844,7 +1844,8 @@ function showOrder(id) {
 function orderEmail(o) {
   const s = state.byId.get(o.store_id), rec = receiverFor(o.store_id);
   const place = [s?.name || o.store_id, city(s)].filter(Boolean).join(', ');
-  const lines = o.items.map((i) => `${i.qty} x ${i.name}${[i.eam && `EAM ${i.eam}`, i.part && `Part/CAO ${i.part}`, i.supplier, i.uom, i.op_supp === 'Yes' && 'Order thru Op. Supp.'].filter(Boolean).map((t) => `, ${t}`).join('')}`);
+  // Same columns as the Wegmans order guide.
+  const lines = o.items.map((i) => `${[i.uom, i.supplier, i.part, i.name].filter(Boolean).join(' | ')} | QTY. ${i.qty}`);
   const before = [...(o.is_test ? ['This is a test of the CSMD ordering app. Please do not order anything.'] : []),
     `Hello${rec?.name ? ' ' + rec.name : ''},`,
     `Could you please order the floor care supplies below for our overnight crew at ${place}?`];
@@ -1854,8 +1855,8 @@ function orderEmail(o) {
   // Styles sit on every cell because mail apps drop style sheets.
   const cell = (tag, t, bold = false) => `<${tag} style="border:1px solid #999;padding:6px 8px;text-align:left;vertical-align:top;${tag === 'th' ? 'background:#e6e6e6;' : ''}">${bold ? `<b>${t}</b>` : t}</${tag}>`;
   const p = (t) => `<p style="margin:0 0 12px">${esc(t)}</p>`;
-  const table = `<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;border:1px solid #999;font-family:Arial,sans-serif;font-size:14px"><tbody><tr>${['Qty', 'Item', 'EAM #', 'Part / CAO #', 'Supplier', 'Unit'].map((h) => cell('th', h)).join('')}</tr>${o.items.map((i) =>
-    `<tr>${cell('td', i.qty, true)}${cell('td', esc(i.name))}${cell('td', esc(i.eam || '-'))}${cell('td', esc(i.part || '-'))}${cell('td', esc(i.supplier || '-') + (i.op_supp === 'Yes' ? '<br>Order thru Op. Supp.' : ''))}${cell('td', esc(i.uom || '-'))}</tr>`).join('')}</tbody></table>`;
+  const table = `<table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;border:1px solid #999;font-family:Arial,sans-serif;font-size:14px"><tbody><tr>${['UOM', 'Supplier', 'Supplier Part/CAO Number', 'Description', 'QTY. Needed'].map((h) => cell('th', h)).join('')}</tr>${o.items.map((i) =>
+    `<tr>${[i.uom, i.supplier, i.part, i.name].map((t) => cell('td', esc(t || '-'))).join('')}${cell('td', i.qty, true)}</tr>`).join('')}</tbody></table>`;
   return {
     to: (o.sent_to || []).join(','),
     subject: `${o.is_test ? '[TEST] ' : ''}Floor care supply order: ${place}`,
