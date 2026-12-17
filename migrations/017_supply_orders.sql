@@ -109,6 +109,7 @@ create table if not exists public.supply_orders (
   sent_at           timestamptz,
   is_test           boolean not null default false
 );
+alter table public.supply_orders add column if not exists pdf_path text;
 alter table public.supply_orders drop constraint if exists supply_orders_status_check;
 update public.supply_orders set status = 'pending' where status in ('sending', 'failed');
 alter table public.supply_orders add constraint supply_orders_status_check check (status in ('pending', 'approved', 'sent', 'rejected'));
@@ -202,7 +203,8 @@ end
 $$;
 
 -- Admin approves. Returns the order, with who the email is addressed to. Safe to call again to reopen the email.
-create or replace function public.approve_supply_order(p_order bigint) returns public.supply_orders
+drop function if exists public.approve_supply_order(bigint);
+create or replace function public.approve_supply_order(p_order bigint, p_pdf text default null) returns public.supply_orders
 language plpgsql security definer set search_path = public as $$
 declare o supply_orders%rowtype; test text; dest text[];
 begin
@@ -213,7 +215,7 @@ begin
   if test is not null then dest := array[test];
   else select emails into dest from store_receivers where store_id = o.store_id; end if;
   if dest is null then raise exception 'Add the receiver email for this store first'; end if;
-  update supply_orders set status = 'approved', sent_to = dest, is_test = test is not null, reviewed_by_name = my_name(), reviewed_at = now()
+  update supply_orders set status = 'approved', sent_to = dest, is_test = test is not null, pdf_path = coalesce(p_pdf, pdf_path), reviewed_by_name = my_name(), reviewed_at = now()
     where id = p_order returning * into o;
   return o;
 end
@@ -228,8 +230,8 @@ begin
   if not found then raise exception 'This order is not waiting for approval'; end if;
 end
 $$;
-revoke all on function public.approve_supply_order(bigint), public.confirm_supply_order_sent(bigint) from public, anon;
-grant execute on function public.approve_supply_order(bigint), public.confirm_supply_order_sent(bigint) to authenticated;
+revoke all on function public.approve_supply_order(bigint, text), public.confirm_supply_order_sent(bigint) from public, anon;
+grant execute on function public.approve_supply_order(bigint, text), public.confirm_supply_order_sent(bigint) to authenticated;
 
 revoke all on function public.submit_supply_order(text, jsonb, text, bigint), public.reject_supply_order(bigint, text) from public, anon;
 grant execute on function public.submit_supply_order(text, jsonb, text, bigint), public.reject_supply_order(bigint, text) to authenticated;
@@ -256,3 +258,16 @@ $$;
 drop trigger if exists supply_orders_notify on public.supply_orders;
 create trigger supply_orders_notify after insert or update of status on public.supply_orders
   for each row execute function private.on_supply_order();
+
+-- ── Order PDFs ────────────────────────────────────────────────────────
+-- Anyone with a PDF's link can open it (the store receiver has no CSMD account). Each link has a long random
+-- part, the files can't be listed, and only an admin can add one.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+  values ('supply-orders', 'supply-orders', true, 2097152, array['application/pdf'])
+  on conflict (id) do update set public = true, file_size_limit = 2097152, allowed_mime_types = array['application/pdf'];
+drop policy if exists supply_order_pdf_add on storage.objects;
+create policy supply_order_pdf_add on storage.objects for insert to authenticated
+  with check (bucket_id = 'supply-orders' and public.my_role() = 'admin');
+drop policy if exists supply_order_pdf_admin_read on storage.objects;
+create policy supply_order_pdf_admin_read on storage.objects for select to authenticated
+  using (bucket_id = 'supply-orders' and public.my_role() = 'admin');

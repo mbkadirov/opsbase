@@ -81,7 +81,12 @@ export const db = {
     return check(await supabase.rpc('submit_supply_order', { p_store: store, p_items: items, p_note: note, p_order: orderId }));
   },
   async rejectSupplyOrder(id, note) { return check(await supabase.rpc('reject_supply_order', { p_order: id, p_note: note })); },
-  async approveSupplyOrder(id) { return check(await supabase.rpc('approve_supply_order', { p_order: id })); },
+  async approveSupplyOrder(id, pdf = null) { return check(await supabase.rpc('approve_supply_order', { p_order: id, p_pdf: pdf })); },
+  async uploadOrderPdf(name, file) { return check(await supabase.storage.from('supply-orders').upload(name, file, { contentType: 'application/pdf' })).path; },
+  orderPdfUrl(path) {
+    // The live app shows PDFs at its own address (see vercel.json); test copies use the storage address.
+    return SITE === 'https://opsbase-eight.vercel.app' ? `${SITE}/orders/${path}` : supabase.storage.from('supply-orders').getPublicUrl(path).data.publicUrl;
+  },
   async confirmSupplyOrderSent(id) { return check(await supabase.rpc('confirm_supply_order_sent', { p_order: id })); },
   async getOrderTestTo() { return check(await supabase.from('supply_settings').select('value').eq('key', 'order_test_to').maybeSingle())?.value || ''; },
   async setOrderTestTo(value) { return check(await supabase.from('supply_settings').upsert({ key: 'order_test_to', value }).select()); },

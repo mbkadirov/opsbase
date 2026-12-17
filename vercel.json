@@ -1,5 +1,5 @@
 {
-  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }],
+  "rewrites": [{ "source": "/orders/:file", "destination": "https://njakbmroejvnasvjzefl.supabase.co/storage/v1/object/public/supply-orders/:file" }, { "source": "/(.*)", "destination": "/index.html" }],
   "headers": [
     {
       "source": "/sw.js",

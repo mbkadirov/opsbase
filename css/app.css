@@ -533,3 +533,4 @@ input[type=email]:focus, input[type=password]:focus { border-color: var(--accent
 .order-lines .assign-group { padding: 8px 10px 6px; }
 #orderSheet .sheet { grid-template-columns: minmax(0, 1fr); }
 #orderFind { min-width: 0; }
+.order-pdf { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; font-size: 14px; min-height: 44px; }

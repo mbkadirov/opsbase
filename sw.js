@@ -1,6 +1,6 @@
 // Network first, so a new version shows up on the next open; cache is only an offline fallback.
-const CACHE = 'opsbase-v38';
-const ASSETS = ['/', '/index.html', '/css/app.css', '/js/app.js', '/js/health.js', '/js/supabase.js', '/js/notify.js'];
+const CACHE = 'opsbase-v39';
+const ASSETS = ['/', '/index.html', '/css/app.css', '/js/app.js', '/js/health.js', '/js/supabase.js', '/js/notify.js', '/js/orderPdf.js'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)));
@@ -14,7 +14,7 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (e.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/orders/')) return;
   e.respondWith(
     fetch(e.request)
       .then((res) => { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); return res; })
