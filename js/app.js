@@ -1799,9 +1799,10 @@ function orderCardHTML(o, { showStore = true } = {}) {
   const open = ['pending', 'approved'].includes(o.status);
   const dupes = open ? recentOrders(o.store_id, o.created_at, o.id) : [];
   const test = state.orderTestTo;
+  const oldTest = o.status === 'approved' && o.is_test && !test; // a test must not be re-sent to the real store
   const b = (act, text, cls = '', icon = '') => `<button class="btn btn-sm ${cls}" data-act="${act}" data-id="${o.id}">${icon ? `<i class="ti ti-${icon}" aria-hidden="true"></i>` : ''}${text}</button>`;
   const actions = !open || !isAdmin() ? '' : `<div class="review-actions">${o.status === 'approved'
-    ? b('ordersent', 'I sent it', 'approve', 'check') + b('orderopen', onPhone() ? 'Open Outlook again' : 'Get the email again') + (canAttach() ? b('ordershare', 'Attach PDF') : '') + (onPhone() ? b('ordermail', 'Other mail app') : '') + b('orderreject', 'Cancel order')
+    ? b('ordersent', 'I sent it', 'approve', 'check') + (oldTest ? '' : b('orderopen', onPhone() ? 'Open Outlook again' : 'Get the email again') + (canAttach() ? b('ordershare', 'Attach PDF') : '') + (onPhone() ? b('ordermail', 'Other mail app') : '')) + b('orderreject', 'Cancel order')
     : (rec || test ? b('orderopen', onPhone() ? 'Approve and open Outlook' : 'Approve and get email', 'approve', 'mail') + (canAttach() ? b('ordershare', 'Approve and attach PDF', 'wide', 'paperclip') : '')
       : `<button class="btn btn-sm btn-primary" data-act="orderreceiver" data-id="${esc(o.store_id)}">Add receiver email to approve</button>`)
       + b('orderedit', 'Change') + b('orderreject', 'Turn down')}</div>`;
@@ -1812,9 +1813,9 @@ function orderCardHTML(o, { showStore = true } = {}) {
     ${o.note ? `<div class="issue-fix"><b>Note for the receiver</b><br>${esc(o.note)}</div>` : ''}
     <div class="task-meta"><span>${esc(o.requested_by_name || 'Someone')} · ${esc(fmtDateTime(o.created_at))}</span></div>
     ${open && goesTo ? `<div class="task-meta"><span>${(o.status === 'approved' ? o.is_test : test) ? 'Test only, goes to' : 'Goes to'} ${esc(goesTo)}</span></div>` : ''}
-    ${o.status === 'approved' && isAdmin() ? `<div class="order-warn">${onPhone()
+    ${o.status === 'approved' && isAdmin() ? `<div class="order-warn">${oldTest ? 'This was only a test, so it can\'t be emailed to the store. Cancel it to clear it.' : (onPhone()
       ? (canAttach() ? 'Outlook opens with a link to the PDF. With "Attach PDF" you pick Outlook and type the address yourself.' : '')
-      : `Open <b>${esc(orderFile(o))}.eml</b> from your downloads and click Send.`} Once it is sent, tap "I sent it" so your team knows.</div>` : ''}
+      : `Open <b>${esc(orderFile(o))}.eml</b> from your downloads and click Send.`) + ' Once it is sent, tap "I sent it" so your team knows.'}</div>` : ''}
     ${o.pdf_path ? `<a class="task-link order-pdf" href="${esc(db.orderPdfUrl(o.pdf_path))}" target="_blank" rel="noopener"><i class="ti ti-file-type-pdf" aria-hidden="true"></i> Open the PDF</a>` : ''}
     ${o.status === 'sent' ? `<div class="task-meta"><span>Emailed to ${esc((o.sent_to || []).join(', '))} · ${esc(fmtDateTime(o.sent_at))}</span></div>` : ''}
     ${o.status === 'rejected' && o.review_note ? `<div class="task-sentback">${esc(o.review_note)}</div>` : ''}
@@ -1863,8 +1864,7 @@ function orderEmail(o, how) {
   const before = [...(o.is_test ? ['This is a test of the CSMD ordering app. Please do not order anything.'] : []),
     `Hello${rec?.name ? ' ' + rec.name : ''},`,
     `Could you please order the floor care supplies below for our overnight crew at ${place}?${how === 'file' ? ' The same list is attached as a PDF.' : ''}`];
-  const after = [...(o.note ? [`Note: ${o.note}`] : []),
-    'If any of this is already on order, or a quantity looks wrong for your store, please reply before placing it and we will fix the list.'];
+  const after = o.note ? [`Note: ${o.note}`] : [];
   const sign = ['Thank you,', ...(state.me?.full_name ? [state.me.full_name] : []), 'CSG Inc. Floor Care', `Order ${o.id}`];
   const lines = o.items.map((i) => `${i.qty} x ${i.name}${[i.supplier, i.part, i.uom].some(Boolean) ? ` (${[[i.supplier, i.part].filter(Boolean).join(' '), i.uom].filter(Boolean).join(', ')})` : ''}`);
   // Styles sit on every cell because mail apps drop style sheets.
